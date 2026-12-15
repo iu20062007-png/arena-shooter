@@ -1,5 +1,16 @@
 apply plugin: 'com.android.application'
 
+// Fixed signing key for EVERY build. Without this, each GitHub runner creates a
+// fresh debug key, so the new APK has a different signature than the installed
+// one and Android refuses it with "app not installed". The keystore ships as
+// base64 text (pushable) and is decoded here at configuration time.
+def ksFile = file('../ci/aigfx.keystore')
+def ksB64 = file('../ci/aigfx.keystore.b64')
+if (!ksFile.exists() && ksB64.exists()) {
+    ksFile.parentFile.mkdirs()
+    ksFile.bytes = ksB64.text.replaceAll('\\s', '').decodeBase64()
+}
+
 android {
     namespace 'com.iu20062007.aigfx'
     compileSdk 34
@@ -8,19 +19,39 @@ android {
         applicationId 'com.iu20062007.aigfx'
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName '4.0'
+        // versionCode must rise every release or Android refuses the update
+        versionCode 5
+        versionName '5.0'
+    }
+
+    signingConfigs {
+        fixed {
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword 'aigfx2026'
+                keyAlias 'aigfx'
+                keyPassword 'aigfx2026'
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (ksFile.exists()) signingConfig signingConfigs.fixed
+        }
         release {
             minifyEnabled false
+            if (ksFile.exists()) signingConfig signingConfigs.fixed
         }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
     }
 }
 

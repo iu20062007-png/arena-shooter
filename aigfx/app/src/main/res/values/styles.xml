@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark gaming theme: no white flash on entry, Arabic RTL friendly -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#070B18</item>
+        <item name="android:colorAccent">#8B5CF6</item>
+        <item name="android:navigationBarColor">#070B18</item>
+        <item name="android:statusBarColor">#070B18</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+</resources>

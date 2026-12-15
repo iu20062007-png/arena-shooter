@@ -17,17 +17,29 @@ public class CaptureService extends Service {
     android.os.PowerManager.OnThermalStatusChangedListener thermL;
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int startId){
+        try{ return startInternal(intent); }
+        catch(Throwable e){ // never crash the app: stop cleanly, user can retry
+            android.util.Log.e("aigfx","start failed",e);
+            try{Toast.makeText(this,"ما كدر يبدأ التحسين، جرّب مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
+            stopSelf(); return START_NOT_STICKY; }
+    }
+    int startInternal(Intent intent){
         if(intent==null||intent.getParcelableExtra("data")==null){stopSelf();return START_NOT_STICKY;}
         if(view!=null){return START_NOT_STICKY;} // already running: keep session, ignore new start
         NotificationChannel ch=new NotificationChannel("cap","تحسين الجرافك",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
         Notification n=new Notification.Builder(this,"cap").setContentTitle("محسّن الجرافك AI شغال")
             .setSmallIcon(android.R.drawable.ic_dialog_info).build();
-        startForeground(1,n);
+        // Android 14: pass the mediaProjection type explicitly or startForeground throws
+        if(android.os.Build.VERSION.SDK_INT>=29)
+            startForeground(1,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        else startForeground(1,n);
         int code=intent.getIntExtra("code",0); Intent data=intent.getParcelableExtra("data");
         int preset=intent.getIntExtra("preset",0);
         MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
+        if(m==null){stopSelf();return START_NOT_STICKY;}
         proj=m.getMediaProjection(code,data);
+        if(proj==null){stopSelf();return START_NOT_STICKY;}
         proj.registerCallback(new MediaProjection.Callback(){public void onStop(){stopSelf();}},null);
         wm=(WindowManager)getSystemService(WINDOW_SERVICE);
         DisplayMetrics dm=new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
