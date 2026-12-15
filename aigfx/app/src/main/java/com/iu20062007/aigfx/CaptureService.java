@@ -57,7 +57,7 @@ public class CaptureService extends Service {
         panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xE6101428); panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
         TextView title=new TextView(this); title.setText("جودة وقوة التحسين"); title.setTextColor(Color.WHITE); title.setTextSize(18); panel.addView(title);
-        String[] q={"DLSS حدة","انعكاسات","طبيعة زاهية","شخصيات","Neural v2 (أقرب DLSS5)"};
+        String[] q={"DLSS حدة","انعكاسات","طبيعة زاهية","شخصيات","Neural v2 (أقرب DLSS5)","Silver Palace: مطر وانعكاس أرض"};
         // preset is fixed at start in v1; quality buttons restart hint
         for(int i=0;i<q.length;i++){final int idx=i;Button b=new Button(this);b.setText(q[i]);b.setOnClickListener(v->view.preset=idx);panel.addView(b);}
         panel.addView(slider("قوة التحسين",100,v->view.strength=v/100f));
@@ -66,6 +66,7 @@ public class CaptureService extends Service {
         panel.addView(slider("Tone Intensity (إضاءة/ألوان)",100,v->view.tone=v/100f));
         panel.addView(slider("Denoise (تنظيف ضجيج)",100,v->view.denoise=v/100f));
         panel.addView(slider("ثبات الصورة (ضد الوميض)",55,v->view.temporal=v/100f));
+        panel.addView(slider("أرض مبللة/مطر",0,v->view.wet=v/100f));
         panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
         panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
         panel.addView(toggle("تحسين النباتات",v->view.plantE=v?1f:0f));

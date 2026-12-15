@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
-    volatile int preset; volatile float strength=1f,refl=1f,charE=1f,buildE=1f,plantE=1f,structure=1f,tone=1f,denoise=1f,temporal=0.55f;
+    volatile int preset; volatile float wet=0f; volatile float strength=1f,refl=1f,charE=1f,buildE=1f,plantE=1f,structure=1f,tone=1f,denoise=1f,temporal=0.55f;
     float sStrength=1f,sRefl=1f,sChar=1f,sBuild=1f,sPlant=1f,sStruct=1f,sTone=1f,sDenoise=1f;
     SurfaceTexture st; int tex, prog, progComp, progCopy; boolean frame, hasPrev;
     int[] fbo=new int[3]; int[] fboTex=new int[3]; int hist=1,out=2; // 0=enhance, hist=prev blended, out=new blended
@@ -21,7 +21,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     static final String FS="#extension GL_OES_EGL_image_external : require\nprecision mediump float;"+
       "varying vec2 vUv;uniform samplerExternalOES uTex;uniform vec2 uRes;uniform int uPreset;"+
       "uniform float uStrength;uniform float uRefl;uniform float uChar;uniform float uBuild;uniform float uPlant;"+
-      "uniform float uStruct;uniform float uTone;uniform float uDenoise;"+
+      "uniform float uStruct;uniform float uTone;uniform float uDenoise;uniform float uTime;uniform float uWet;"+
       "vec3 samp(vec2 uv){return texture2D(uTex,clamp(uv,0.001,0.999)).rgb;}"+
       "void main(){vec2 px=1.0/uRes;vec3 c=samp(vUv);"+
       "vec3 blur=(samp(vUv+vec2(px.x,0.))+samp(vUv-vec2(px.x,0.))+samp(vUv+vec2(0.,px.y))+samp(vUv-vec2(0.,px.y)))*0.25;"+
@@ -29,7 +29,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "if(uPreset==1){sharp=1.1;sat=1.12;bloom=0.7;refl=0.35;}"+
       "if(uPreset==2){sharp=1.2;sat=1.45;con=1.05;bloom=0.35;}"+
       "if(uPreset==3){sharp=1.9;sat=1.08;con=1.12;bloom=0.15;}"+
-      "if(uPreset==4){sharp=1.65;sat=1.28;con=1.14;bloom=0.55;refl=0.5;}"+
+      "if(uPreset==4){sharp=1.65;sat=1.28;con=1.14;bloom=0.55;refl=0.5;}float wet=0.0;if(uPreset==5){sharp=1.5;sat=1.22;con=1.16;bloom=0.85;refl=0.9;wet=1.0;}wet=max(wet,uWet);"+
       // bilateral denoise (ray-reconstruction approximation)
       "vec3 dn=c;float wsum=1.0;"+
       "for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){if(i==0&&j==0)continue;"+
@@ -42,7 +42,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       // fake reflection: vertical smear of bright areas + highlight bloom
       "vec3 smear=vec3(0.0);for(int i=1;i<=6;i++){vec3 s=samp(vUv+vec2(0.0,px.y*float(i)*6.0));"+
       "smear+=max(s-0.55,0.0);}smear/=6.0;"+
-      "col+=smear*refl*uRefl*2.2;col+=max(c-0.72,0.0)*bloom;"+
+      "float ground=smoothstep(0.45,0.95,vUv.y);""vec3 streak=vec3(0.0);for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;""col+=smear*refl*uRefl*2.2;col+=streak*wet*ground*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
       // edge separation for buildings/characters
       "float edge=length(c-blur);col+=edge*0.35*uBuild*uStrength*uStruct;"+
       // semantic-ish masks: skin / foliage / glass relight (DLSS5 material approximation)
@@ -51,7 +51,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "float leaf=smoothstep(0.03,0.16,c.g-max(c.r,c.b));col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*uTone;"+
       "float glass=smoothstep(0.05,0.2,c.b-c.r)*smoothstep(0.35,0.75,lum);col+=glass*vec3(0.02,0.035,0.06)*uRefl;"+
       // HDR filmic tonemap, Tone Intensity analogue
-      "vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
+      "vec2 cell=floor(vUv*uRes/3.0);float h=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453);""float tw=pow(0.5+0.5*sin(uTime*9.0+h*40.0),8.0);float spark=step(0.93,h)*tw;""col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;""col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);""vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
       "col=mix(col,filmic,clamp(uTone,0.0,1.5)*0.45);"+
       "gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     static final String VS2="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;"+
@@ -131,7 +131,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uPlant"),sPlant);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uStruct"),sStruct);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uTone"),sTone);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uDenoise"),sDenoise);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uDenoise"),sDenoise);GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uTime"),(System.currentTimeMillis()%100000)/1000f);GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uWet"),wet);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,tex);
         GLES20.glUniform1i(GLES20.glGetUniformLocation(prog,"uTex"),0);

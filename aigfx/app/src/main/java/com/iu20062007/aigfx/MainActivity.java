@@ -9,7 +9,7 @@ import android.view.Gravity;
 import android.widget.*;
 public class MainActivity extends Activity {
     static int preset = 0;
-    String[] names = {"وضع DLSS: حدة + وضوح","وضع الانعكاسات: لمعة وانعكاس","وضع الطبيعة: نباتات وبنايات زاهية","وضع الشخصيات: تفاصيل الوجوه والملابس","وضع Neural v2: أقرب تقليد DLSS5 (إضاءة+مواد+تنظيف)"};
+    String[] names = {"وضع DLSS: حدة + وضوح","وضع الانعكاسات: لمعة وانعكاس","وضع الطبيعة: نباتات وبنايات زاهية","وضع الشخصيات: تفاصيل الوجوه والملابس","وضع Neural v2: أقرب تقليد DLSS5 (إضاءة+مواد+تنظيف)","وضع Silver Palace: مطر، انعكاس أرض مبللة، إضاءة أقوى"};
     protected void onCreate(Bundle b){ super.onCreate(b);
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER); root.setPadding(48,48,48,48);
