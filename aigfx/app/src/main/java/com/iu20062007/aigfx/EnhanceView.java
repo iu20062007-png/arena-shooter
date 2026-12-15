@@ -39,16 +39,18 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "if(uPreset==3){sharp=1.9;sat=1.08;con=1.12;bloom=0.15;}"+
       "if(uPreset==4){sharp=1.65;sat=1.28;con=1.14;bloom=0.55;refl=0.5;}float wet=0.0;if(uPreset==5){sharp=1.5;sat=1.22;con=1.16;bloom=0.85;refl=0.9;wet=1.0;}wet=max(wet,uWet);"+
       // bilateral denoise (ray-reconstruction approximation)
-      "vec3 dn=c;float wsum=1.0;"+
+      "vec3 dn=c;float wsum=1.0;if(uDenoise>0.01){"+
       "for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){if(i==0&&j==0)continue;"+
       "vec3 s=samp(vUv+vec2(float(i)*px.x*2.0,float(j)*px.y*2.0));"+
-      "float w=exp(-dot(s-c,s-c)*28.0);dn+=s*w;wsum+=w;}dn/=wsum;"+
+      "float w=exp(-dot(s-c,s-c)*28.0);dn+=s*w;wsum+=w;}}dn/=wsum;"+
       "vec3 base=mix(c,dn,clamp(uDenoise,0.0,1.0)*0.65);"+
       "vec3 col=base+(base-blur)*sharp*uStrength*uStruct*(0.6+0.4*uChar);"
       +"col=clamp(col,min(base,blur)-0.06,max(base,blur)+0.06);" // CAS halo guard: no ringing edges
       +"float lc=dot(base-blur,vec3(0.333));col+=lc*0.18*uStruct*uStrength;"+
-      "float lum=dot(col,vec3(0.299,0.587,0.114));"+
-      "col=mix(vec3(lum),col,mix(1.0,sat,uStrength*(0.5+0.5*uPlant)));col=(col-0.5)*con+0.5;"+
+      "float cb=-0.1687*c.r-0.3313*c.g+0.5*c.b+0.5;float cr=0.5*c.r-0.4187*c.g-0.0813*c.b+0.5;"
+      +"float skin=smoothstep(0.03,0.0,abs(cb-0.40))*smoothstep(0.04,0.0,abs(cr-0.60))*step(0.18,c.r)*step(c.b,c.r);"
+      +"float lum=dot(col,vec3(0.299,0.587,0.114));"+
+      "col=mix(vec3(lum),col,mix(1.0,sat,uStrength*(0.5+0.5*uPlant))*(1.0-0.55*skin));col=(col-0.5)*con+0.5;"+
       // fake reflection: vertical smear of bright areas + highlight bloom
       "vec3 smear=vec3(0.0);if(refl>0.01)for(int i=1;i<=6;i++){vec3 s=samp(vUv+vec2(0.0,px.y*float(i)*6.0));"+
       "smear+=max(s-0.55,0.0);}smear/=6.0;"+
@@ -56,12 +58,12 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "vec3 streak=vec3(0.0);if(wet>0.01)for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;"+
       "float puddle=ground*smoothstep(0.55,0.25,lum)*smoothstep(0.35,0.12,length(c-vec3(lum)))*smoothstep(0.10,0.02,length(c-blur));"
       +"float pud=clamp(0.25+1.6*puddle,0.0,1.6);"
-      +"col+=smear*refl*uRefl*2.2;col+=streak*wet*pud*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
+      +"float hud=smoothstep(0.0,0.10,min(min(vUv.x,1.0-vUv.x),min(vUv.y,1.0-vUv.y)));"
+      +"col+=smear*refl*uRefl*2.2*hud;col+=streak*wet*pud*uRefl*1.6*hud;col+=max(c-0.72,0.0)*bloom*hud;"+
       // edge separation for buildings/characters
       "float edge=length(c-blur);col+=edge*0.35*uBuild*uStrength*uStruct;"+
       // semantic-ish masks: skin / foliage / glass relight (DLSS5 material approximation)
-      "float cb=-0.1687*c.r-0.3313*c.g+0.5*c.b+0.5;float cr=0.5*c.r-0.4187*c.g-0.0813*c.b+0.5;"
-      +"float skin=smoothstep(0.03,0.0,abs(cb-0.40))*smoothstep(0.04,0.0,abs(cr-0.60))*step(0.18,c.r)*step(c.b,c.r);"+
+      
       "col+=skin*vec3(0.045,0.018,0.004)*uChar*uTone;"+
       "float mx=max(c.r,max(c.g,c.b));float mn=min(c.r,min(c.g,c.b));float satv=(mx-mn)/max(mx,0.001);"
       +"float leaf=smoothstep(0.02,0.14,c.g-max(c.r,c.b))*smoothstep(0.12,0.35,satv);col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*uTone;"+
@@ -69,7 +71,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       // HDR filmic tonemap, Tone Intensity analogue
       "vec2 cell=floor(vUv*uRes/3.0);float h=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453);"+
       "float tw=pow(0.5+0.5*sin(uTime*9.0+h*40.0),8.0);float spark=step(0.93,h)*tw;"+
-      "col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;"+
+      "col+=spark*hud*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;"+
       "col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);"+
       "col=col/(1.0+max(col-0.85,0.0)*0.6);"
       +"vec3 filmic=gt(col);"+
@@ -100,7 +102,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "vec3 mn=min(e,min(min(b,d),min(f,h)));vec3 mx=max(e,max(max(b,d),max(f,h)));"+
       "vec3 amp=clamp(min(mn,1.0-mx)/max(mx,0.001),0.0,1.0);float w=-0.125-0.075*clamp(uCas,0.0,2.0);"+
       "vec3 col=(b*w*amp+d*w*amp+f*w*amp+h*w*amp+e)/(1.0+4.0*w*amp);"+
-      "col=clamp(col,mn-0.03,mx+0.03);gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
+      "col=clamp(col,mn-0.03,mx+0.03);"
+      +"float dh=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);"
+      +"col+=(dh-0.5)*(1.5/255.0);gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     public EnhanceView(Context ctx,int preset){ super(ctx); this.preset=preset;
         setEGLContextClientVersion(2); setEGLConfigChooser(8,8,8,8,0,0); setPreserveEGLContextOnPause(true); setRenderer(this); setRenderMode(RENDERMODE_WHEN_DIRTY); }
     void setSurfaceReady(Consumer<Surface> r){ready=r;if(cachedSurface!=null)r.accept(cachedSurface);}
@@ -113,7 +117,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
         st=new SurfaceTexture(tex); st.setOnFrameAvailableListener(this);
-        uni.clear(); prog=makeProg(VS,FS); progComp=makeProg(VS2,FSC); progCopy=makeProg(VS2,FSK); hasPrev=false;
+        uni.clear(); att.clear(); prog=makeProg(VS,FS); progComp=makeProg(VS2,FSC); progCopy=makeProg(VS2,FSK); hasPrev=false;
         cachedSurface=new Surface(st);if(ready!=null)ready.accept(cachedSurface);
     }
     int makeProg(String vs,String fs){int pr=GLES20.glCreateProgram();
@@ -136,8 +140,10 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     FloatBuffer quad(){if(quadBuf==null){float[] verts={-1,-1,0,0, 1,-1,1,0, -1,1,0,1, 1,1,1,1};
         quadBuf=ByteBuffer.allocateDirect(verts.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         quadBuf.put(verts);}quadBuf.position(0);return quadBuf;}
+    java.util.HashMap<String,Integer> att=new java.util.HashMap<>();
+    int A(int pr,String n){String k=pr+":"+n;Integer v=att.get(k);if(v==null){v=GLES20.glGetAttribLocation(pr,n);att.put(k,v);}return v;}
     void bindQuad(int pr,FloatBuffer buf){
-        int aPos=GLES20.glGetAttribLocation(pr,"aPos"),aUv=GLES20.glGetAttribLocation(pr,"aUv");
+        int aPos=A(pr,"aPos"),aUv=A(pr,"aUv");
         GLES20.glEnableVertexAttribArray(aPos);GLES20.glEnableVertexAttribArray(aUv);
         buf.position(0);GLES20.glVertexAttribPointer(aPos,2,GLES20.GL_FLOAT,false,16,buf);
         buf.position(2);GLES20.glVertexAttribPointer(aUv,2,GLES20.GL_FLOAT,false,16,buf);}
