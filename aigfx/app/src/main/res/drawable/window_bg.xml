@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Window background = the home screen's root gradient, so the first
+     frame (and the activity preview) is already the gaming theme instead
+     of a flat colour that then jumps to the gradient. Angle 270 = top to
+     bottom, matching GradientDrawable TOP_BOTTOM in MainActivity. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#0B1030"
+        android:centerColor="#070B18"
+        android:endColor="#0A1428"
+        android:type="linear"/>
+</shape>

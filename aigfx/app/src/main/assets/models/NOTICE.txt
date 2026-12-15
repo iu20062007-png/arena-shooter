@@ -1,0 +1,12 @@
+AI model assets (none bundled yet - see AI-MODEL-FEASIBILITY.md)
+
+Planned, free, with attribution shipped in-app when bundled:
+- realesr-animevideov3-x2.param/.bin : Real-ESRGAN, BSD-3-Clause,
+  Copyright (c) 2021 Xintao Wang, Liangbin Xie, Chao Dong, Ying Shan.
+  Runtime ncnn, BSD-3-Clause, Copyright (c) Tencent.
+- midas_small_256.tflite : MiDaS v2.1 Small, MIT (Intel ISL);
+  EfficientNet-Lite3 backbone Apache-2.0. Runtime LiteRT Apache-2.0 (Google).
+
+Do not add model files without: pinned source URL + SHA-256 recorded in
+AI-MODEL-FEASIBILITY.md, license text copied here, and a passed phone
+benchmark (AiBenchmark gates) on the POCO X7 Pro.

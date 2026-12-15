@@ -1,12 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dark gaming theme: no white flash on entry, Arabic RTL friendly -->
+    <!-- Dark gaming theme: no white flash on entry, Arabic RTL friendly.
+         Every colour a default widget might read is pinned here: without
+         colorPrimary/text colours, OEM Material defaults (teal primary,
+         dark text on some skins) leak into SeekBars, switches, dialogs and
+         any TextView that does not set its own colour. -->
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#070B18</item>
+        <item name="android:windowBackground">@drawable/window_bg</item>
+        <item name="android:colorBackground">#070B18</item>
+        <item name="android:colorPrimary">#241447</item>
+        <item name="android:colorPrimaryDark">#070B18</item>
         <item name="android:colorAccent">#8B5CF6</item>
-        <item name="android:navigationBarColor">#070B18</item>
-        <item name="android:statusBarColor">#070B18</item>
+        <item name="android:textColorPrimary">#F4F6FF</item>
+        <item name="android:textColorSecondary">#9AA7CC</item>
+        <item name="android:textColor">#F4F6FF</item>
+        <item name="android:colorForeground">#F4F6FF</item>
+        <item name="android:editTextColor">#F4F6FF</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <!-- bars match the gradient ends they touch: no visible seam -->
+        <item name="android:navigationBarColor">#0A1428</item>
+        <item name="android:statusBarColor">#0B1030</item>
+        <!-- API 29+; stop the system contrast scrim lightening the bars -->
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <!-- API 31+ splash screen: same dark ground, no white flash -->
+        <item name="android:windowSplashScreenBackground">#070B18</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#1B1140</item>
         <item name="android:windowLightStatusBar">false</item>
+        <!-- API 27+; ignored harmlessly on API 26, keeps nav icons light -->
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:fontFamily">sans-serif</item>
+        <!-- switches/seekbars/ripples in the floating panel read these -->
+        <item name="android:colorControlNormal">#9AA7CC</item>
+        <item name="android:colorControlActivated">#67E8F9</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
+        <item name="android:textColorHint">#6B779E</item>
+        <!-- API 29+; OEM force-dark must not invert the gaming theme -->
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

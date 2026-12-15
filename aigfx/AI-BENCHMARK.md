@@ -16,11 +16,12 @@ on Muhammad's POCO X7 Pro** (FPS, heat after 10 min, flicker while running).
 - Acceptance: ≥30 FPS overlay, residual invisible as shimmer while running,
   battery/heat acceptable over 10 min Silver Palace.
 
-## 2. MiDaS depth (relighting / wet ground / fog)
-- Model: MiDaS Small (MIT) TFLite/NCNN, 256px input, 10–15 Hz.
+## 2. MiDaS depth (fog / darkening today)
+- Model: MiDaS Small (MIT) TFLite/NCNN, 256px input, 8 Hz cadence in code
+  (`DepthEngine.PERIOD_MS=120`).
 - Relative depth needs per-frame scale/shift alignment + EMA, else pulsing.
-- Uses: depth fog, contact-shadow darkening in creases, puddle reflections
-  only on near flat ground, slight depth-of-field far away.
+- Uses today: depth fog + near darkening only. Puddle/contact-shadow/DoF
+  uses are future work, not implemented.
 - Acceptance: no depth pulsing on static scene; ground mask matches road.
 
 ## 3. Segmentation protection (characters / HUD)
@@ -28,7 +29,8 @@ on Muhammad's POCO X7 Pro** (FPS, heat after 10 min, flicker while running).
   Game characters are not selfies, so expect partial masks; treat as
   protection hint only (less sharpen/saturation on skin-like regions),
   never as hard cutout. HUD protection via static-region detection instead:
-  pixels unchanged for >2 s at screen edges = HUD, exclude from enhancement.
+  edge pixels whose static age saturates (~0.6 s) = HUD, enhancement fades
+  there (implemented in the temporal/CAS passes).
 - Acceptance: faces not orange/oversharpened; HUD text stays crisp, no bloom.
 
 ## Order of work

@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sparkle / enhancement star on transparent ground (adaptive icon foreground) -->
+<!-- Sparkle / enhancement star on transparent ground (adaptive icon foreground).
+     All points stay inside the 66dp safe-zone circle (centre 54,54 r=33):
+     the old cyan sparkle reached x=93, outside even the 72dp visible
+     viewport (18..90), so circle/squircle masks clipped its tip. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="#FFFFFF"
-        android:pathData="M54,18 L60,44 L86,50 L60,56 L54,82 L48,56 L22,50 L48,44 Z"/>
+        android:pathData="M54,24 L59,45 L80,50 L59,55 L54,76 L49,55 L28,50 L49,45 Z"/>
     <path android:fillColor="#67E8F9"
-        android:pathData="M80,66 L83,76 L93,79 L83,82 L80,92 L77,82 L67,79 L77,76 Z"/>
+        android:pathData="M71,62 L73,67 L78,69 L73,71 L71,76 L69,71 L64,69 L69,67 Z"/>
     <path android:fillColor="#F0ABFC"
-        android:pathData="M28,70 L30,77 L37,79 L30,81 L28,88 L26,81 L19,79 L26,77 Z"/>
+        android:pathData="M32,64 L34,68 L38,70 L34,72 L32,76 L30,72 L26,70 L30,68 Z"/>
 </vector>
