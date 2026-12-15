@@ -23,8 +23,15 @@ jobs:
       - name: Fetch forest source (Google Drive)
         run: |
           mkdir -p work
-          curl -fL -o /tmp/forest-source.zip "https://drive.usercontent.google.com/download?id=1ju_KTgO5ofU86ZAohdzahxfOhwQBxRJW&export=download&confirm=t"
+          python3 -m pip install --quiet gdown
+          python3 -m gdown 1ju_KTgO5ofU86ZAohdzahxfOhwQBxRJW -O /tmp/forest-source.zip
           ls -la /tmp/forest-source.zip
+          size=$(stat -c%s /tmp/forest-source.zip)
+          if [ "$size" -lt 100000000 ]; then
+            echo "Download too small ($size bytes) - Drive returned an HTML page, not the zip"
+            head -c 500 /tmp/forest-source.zip
+            exit 1
+          fi
           unzip -q -o /tmp/forest-source.zip -d work
           mv work/project project
           test -f project/project.godot
