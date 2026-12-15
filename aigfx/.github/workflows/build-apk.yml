@@ -1,0 +1,74 @@
+# NOTE: this file lives at the REPO ROOT as .github/workflows/build-aigfx.yml
+# and the project under aigfx/ (paths below assume that layout). Do not push
+# it inside aigfx/.github/ or it will never trigger.
+name: Build AI Graphics Enhancer APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main] # any-branch push used to overwrite the same release asset
+    paths: [".github/workflows/build-aigfx.yml", "aigfx/**"]
+permissions:
+  contents: write
+concurrency:
+  group: aigfx-apk
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: aigfx
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "8.9"}
+      - name: Validate GLSL shaders (broken shader = black/frozen overlay)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools
+          python3 tools/validate_shaders.py
+      - name: "Build release APK (same fixed key: install-over preserved)"
+        run: gradle assembleRelease --stacktrace
+      - name: Verify APK (fixed signature + package/version)
+        # Assert, don't just print: a different signer or a versionCode that
+        # did not rise is exactly what makes Android refuse the update on
+        # Muhammad's phone ("app not installed"). Fail here, before publish.
+        # Keep versionCode in sync with app/build.gradle + release name.
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          CERTS=$("$BT/apksigner" verify --print-certs "$APK")
+          echo "$CERTS"
+          EXPECTED=98d25867ad4a75f1bd964b14b1b417f667fcde702afa7d5a348cf0fce1810dba
+          [ "$(echo "$CERTS" | grep -c "SHA-256 digest")" = "1" ] || { echo "::error::APK must have exactly one signer"; exit 1; }
+          echo "$CERTS" | tr -d ': ' | tr 'A-F' 'a-f' | grep -q "$EXPECTED" \
+            || { echo "::error::APK signer is not the fixed ci keystore"; exit 1; }
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          echo "$BADGING" | head -3
+          echo "$BADGING" | grep -q "package: name='com.iu20062007.aigfx' versionCode='17'" \
+            || { echo "::error::package/versionCode mismatch (expected com.iu20062007.aigfx / 17)"; exit 1; }
+          echo "$BADGING" | grep -q "targetSdkVersion:'34'" \
+            || { echo "::error::targetSdk is not 34 (FGS/overlay behaviour changes)"; exit 1; }
+          echo "$BADGING" | grep -q "sdkVersion:'26'" \
+            || { echo "::error::minSdk is not 26"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='17.0'" \
+            || { echo "::error::versionName is not 17.0"; exit 1; }
+          for P in SYSTEM_ALERT_WINDOW FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PROJECTION POST_NOTIFICATIONS; do
+            echo "$BADGING" | grep -q "uses-permission: name='android.permission.$P'" \
+              || { echo "::error::missing permission $P"; exit 1; }
+          done
+          XMLTREE=$("$BT/aapt2" dump xmltree "$APK" AndroidManifest.xml)
+          echo "$XMLTREE" | grep -Eq "foregroundServiceType.*0x20" \
+            || { echo "::error::CaptureService foregroundServiceType is not mediaProjection (0x20; FGS will crash on start)"; exit 1; }
+          echo "$BADGING" | grep -q "application-debuggable" \
+            && { echo "::error::APK is debuggable (debug build published)"; exit 1; } || true
+      - name: Publish
+        if: github.ref == 'refs/heads/main' # dispatch from an experiment branch must not overwrite the asset Muhammad installs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: aigfx-v17
+          name: محسّن الجرافك AI v16
+          files: aigfx/app/build/outputs/apk/release/app-release.apk
+          fail_on_unmatched_files: true

@@ -59,7 +59,7 @@ public class CaptureService extends Service {
     // NOT merely captured: capture frames can arrive while drawing fails
     // (shader/program error), and raising overlay alpha then would put a
     // black translucent sheet over the game while the watchdog passed.
-    volatile boolean destroyed,stopping,drawnFrame; volatile float overlayAlpha=0.75f; volatile int lastCapW,lastCapH,lastCapDpi; int watchdogTries,overlayFalseCount,detachedCount,resizeFailCount; volatile int lastFpsVal=-1; volatile long lastFpsPostMs; long lastStaleToastMs;
+    volatile boolean destroyed,stopping,drawnFrame; volatile float overlayAlpha=0.79f; volatile int lastCapW,lastCapH,lastCapDpi; int watchdogTries,overlayFalseCount,detachedCount,resizeFailCount; volatile int lastFpsVal=-1; volatile long lastFpsPostMs; long lastStaleToastMs;
     // Probe-driven fail-open (main thread): blackCapture = sustained
     // near-black frames (secure/DRM content: enhancement would be a
     // dark sheet over a working game); misaligned = single-app
@@ -437,6 +437,8 @@ public class CaptureService extends Service {
         // bubble/panel stay alive so Muhammad can always stop it. While the
         // panel is open keep the last frame visible: slider changes poke a
         // redraw of it, and hiding it makes static-scene preview impossible.
+        if(!drawnFrame&&view!=null&&contentState!=2){view.poke();view.renotifySurface();
+            if(bubble!=null&&System.currentTimeMillis()-sessionStartMs>6000&&view.thermalFactor>0f)bubble.setText("AI\n…");}
         if(drawnFrame&&view!=null){
             // Ghost suppression ends once a real new frame was drawn
             // (ghostCheck normally beats this 1s tick to it).
@@ -479,7 +481,7 @@ public class CaptureService extends Service {
                 stopSession(); return; }
             mainH.postDelayed(this,6000); return; }
         if(++watchdogTries<3){ // slow game load / still navigating: warn, don't kill
-            try{Toast.makeText(CaptureService.this,"افتح اللعبة حتى يبدأ التحسين",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
+            try{Toast.makeText(CaptureService.this,"ما وصلت صورة اللعبة للتحسين — إذا اخترت تطبيق واحد جرّب الشاشة كلها، أو افتح اللعبة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
             mainH.postDelayed(this,45000); return; }
         android.util.Log.e("aigfx","no capture frame, stopping");
         try{Toast.makeText(CaptureService.this,"ما وصلت صورة الالتقاط، جرّب مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
@@ -915,7 +917,7 @@ public class CaptureService extends Service {
           // overlay OVER the cap and Android 12+ drops every game touch
           // passing through it (game looks frozen, presses dead). A
           // fainter enhancement that lets touches through beats that.
-          if(im!=null)overlayAlpha=Math.max(0f,Math.min(0.75f,im.getMaximumObscuringOpacityForTouch()-0.03f));}catch(Throwable ignored){}}
+          if(im!=null)overlayAlpha=Math.max(0f,Math.min(0.79f,im.getMaximumObscuringOpacityForTouch()-0.01f));}catch(Throwable ignored){}}
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(dm.widthPixels,dm.heightPixels,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
@@ -929,9 +931,15 @@ public class CaptureService extends Service {
         // placement via RIGHT, with drag x inverted to match (x=ix-delta).
         p.gravity=Gravity.TOP|Gravity.LEFT;
         p.windowAnimations=0; // no system window animation flash over the game
-        // alpha 0 until first frame. NOT View.INVISIBLE: SurfaceView destroys its
-        // surface when invisible, so no surface/frame would ever arrive (deadlock).
-        p.alpha=0f; viewParams=p;
+        // v17 ROOT FIX: alpha 0 here deadlocked v16 on Muhammad's phone:
+        // bubble/panel worked, no FPS number, watchdog toast inside the
+        // game = GLSurfaceView surface/frames never arrived while the
+        // window was fully transparent (HyperOS/SurfaceFlinger can defer
+        // an alpha-0 secure overlay surface indefinitely), and every
+        // alpha-raise path was gated on drawnFrame. Start at target
+        // alpha instead: EnhanceView fail-open clears TRANSPARENT until
+        // the first captured frame, so no black sheet can show.
+        p.alpha=Math.max(overlayAlpha,0.02f); viewParams=p; overlayUp=p.alpha>0.01f;
         if(android.os.Build.VERSION.SDK_INT>=28)
             p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         view.surfaceFail=()->failCapture(myView,gen); // producer creation failed after retries: honest fast stop, not zombie bubble

@@ -21,9 +21,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     // preset params {sharp,sat,con,bloom,refl,wet}; index 5 = Silver Palace.
     // Kept in Java (not shader branches) so switching presets can be smoothed.
     static final float[][] PRESET={
-        {1.4f,1.18f,1.08f,0.25f,0f,0f},{1.1f,1.12f,1.08f,0.7f,0.35f,0f},
-        {1.2f,1.45f,1.05f,0.35f,0f,0f},{1.9f,1.08f,1.12f,0.15f,0f,0f},
-        {1.65f,1.28f,1.14f,0.55f,0.5f,0f},{1.5f,1.22f,1.16f,0.85f,0.9f,1f}};
+        {1.7f,1.30f,1.16f,0.45f,0f,0f},{1.35f,1.24f,1.16f,0.95f,0.5f,0f},
+        {1.45f,1.60f,1.12f,0.55f,0f,0f},{2.2f,1.16f,1.20f,0.3f,0f,0f},
+        {1.85f,1.38f,1.20f,0.75f,0.65f,0f},{1.9f,1.38f,1.24f,1.15f,1.25f,1f}};
     volatile SurfaceTexture st; volatile SurfaceTexture frameSt; int tex, prog, progComp, progCopy;
     volatile boolean frame; boolean fboOk,lowQ,notifiedFirst; float lowQDwell; /*60fps-frame units (dt60)*/ volatile boolean hasFrame,hasPrev,firstDrawn; volatile Surface cachedSurface;
     // GL thread only. Smoothed controls start at constructor defaults, but
@@ -118,7 +118,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       // asymptotes to cap above it.
       "vec3 softHi(vec3 s,float t){vec3 x=max(s-t,0.0);return x*x/(x+0.08);}"+"vec3 capVec(vec3 v,float cap){float m=max(v.r,max(v.g,v.b));return m>cap?v*(cap/m):v;}"+"vec3 softCap(vec3 v,float knee,float cap){float m=max(v.r,max(v.g,v.b));if(m<=knee)return v;float y=knee+(cap-knee)*(1.0-exp(-(m-knee)/(cap-knee)));return v*(y/m);}"+"float hashC(vec2 c){vec2 q=fract(c*vec2(0.1031,0.1030));q+=dot(q,q.yx+33.33);return fract((q.x+q.y)*q.x);}"+
       "void main(){vec2 px=1.0/uRes;vec2 spx=px*uTexel;vec2 dpx=1.0/max(uDispRes,vec2(1.0));vec3 c=sampOff(vec2(0.0));"+
-      "float s01=clamp(uStrength,0.0,1.0);"+ // strength 0 must really bypass adds below
+      "float s01=clamp(uStrength,0.0,1.0);float g=clamp(uStrength,0.0,2.0);"+ // strength 0 must really bypass adds below
       // A/B compare / thermal-zero: exact copy, skip every mask/tonemap
       // ALU block too (taps were already gated, the maths was not --
       // full-res ALU heat for a frame that must look untouched). The
@@ -145,13 +145,13 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "vec3 base=mix(c,dn,clamp(uDenoise,0.0,1.0)*0.65*s01);"+ // s01: true bypass at strength 0
       // cap sharpening products: slider extremes (strength/struct 200%) hit
       // 7.6x and the halo clamp turned that into clipped contour bands
-      "vec3 col=base+(base-blur)*min(sharp*uStrength*uStruct,3.0)*mix(0.3,1.0,hud);"
-      +"col=clamp(col,min(base,blur)-0.06,max(base,blur)+0.06);" // CAS halo guard: no ringing edges
+      "vec3 col=base+(base-blur)*min(sharp*uStrength*uStruct,4.5)*mix(0.3,1.0,hud);"
+      +"col=clamp(col,min(base,blur)-(0.06+0.05*clamp(uStruct*uStrength-1.0,0.0,2.0)/2.0),max(base,blur)+(0.06+0.05*clamp(uStruct*uStrength-1.0,0.0,2.0)/2.0));" // CAS halo guard: no ringing edges
       +"float lc=dot(base-blur,vec3(0.333));col+=lc*min(0.18*uStruct*uStrength,0.36)*mix(0.3,1.0,hud);col=clamp(col,min(base,blur)-0.08,max(base,blur)+0.08);"+ // lc edge lift was the one sharpen term not HUD-faded: HUD text edges got full lift while the main sharpen term above faded to 0.3 in the band
       "float cb=-0.1687*mc.r-0.3313*mc.g+0.5*mc.b+0.5;float cr=0.5*mc.r-0.4187*mc.g-0.0813*mc.b+0.5;"
       +"float skin=(1.0-smoothstep(0.0,0.055,abs(cb-0.42)))*(1.0-smoothstep(0.0,0.06,abs(cr-0.60)))*smoothstep(0.04,0.12,mc.r)*smoothstep(-0.03,0.03,mc.r-mc.g)*smoothstep(-0.03,0.03,mc.g-mc.b);"
       +"float lum=dot(col,vec3(0.299,0.587,0.114));"+
-      "float satF=mix(1.0,sat,clamp(uStrength,0.0,1.3));satF=mix(satF,1.0,skin*0.85*s01*uChar);satF=1.0+(satF-1.0)*mix(0.3,1.0,hud);col=mix(vec3(lum),col,satF);col=0.22+(col-0.22)*mix(1.0,con,s01*mix(0.3,1.0,hud)); /*pivot at GT mid: 0.5 pivot crushed Silver shadows <0.069 to black before GT toe*/"+ // skin sat used to scale satF by 0.45 -> 0.55 absolute at Silver defaults: grey faces, below source saturation. Protect toward neutral 1.0. Sat/contrast also fade in the HUD band like every other add
+      "float satF=1.0+(sat-1.0)*clamp(uStrength*uTone,0.0,2.5);satF=mix(satF,1.0,skin*0.85*s01*uChar);satF=1.0+(satF-1.0)*mix(0.3,1.0,hud);col=mix(vec3(lum),col,satF);col=0.22+(col-0.22)*(1.0+(con-1.0)*clamp(uStrength*uTone,0.0,2.5)*mix(0.3,1.0,hud)); /*pivot at GT mid: 0.5 pivot crushed Silver shadows <0.069 to black before GT toe*/"+ // skin sat used to scale satF by 0.45 -> 0.55 absolute at Silver defaults: grey faces, below source saturation. Protect toward neutral 1.0. Sat/contrast also fade in the HUD band like every other add
       // fake reflection: smear bright areas from ABOVE on screen (+vScr.y)
       // smear/streak offsets are SCREEN pixels (px), not source texels
       // (spx): with spx the reflection length and streak wiggle grew up
@@ -202,16 +202,16 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       // while a uniform bright area keeps the old peak
       // (softHi(1,0.72)*1.28 = 0.28, the old linear peak). mc alone
       // killed bloom at bright-area edges.
-      "float charZone=(1.0-smoothstep(0.10,0.22,abs(vScr.x-0.5)))*smoothstep(0.20,0.40,1.0-vScr.y)*(1.0-smoothstep(0.80,0.98,1.0-vScr.y));float smearFade=max(clamp((pud-0.02)/0.03,0.0,1.0),clamp((wet-0.05)/0.05,0.0,1.0));float streakFade=clamp((pud-0.03)/0.03,0.0,1.0);vec3 reflAdd=(smear*smearFade*refl*ground*0.45*mix(0.05,1.0,pud)*(1.0-0.85*charZone)+streak*streakFade*wet*pud*0.32*uSpark*(1.0-0.85*charZone))*(1.0-0.8*skin);col+=softCap(reflAdd*uRefl,0.14,0.22)*hud*s01*notBar;col+=softHi((base+mc)*0.5,0.72)*bloom*1.28*hud*s01;"+ // bloom from denoised base, not raw c: per-pixel specular noise bloomed as flicker while running; smear was ground-only: full-strength wash over dry ground and character legs; puddle-weight it and keep it off skin
+      "float charZone=(1.0-smoothstep(0.10,0.22,abs(vScr.x-0.5)))*smoothstep(0.20,0.40,1.0-vScr.y)*(1.0-smoothstep(0.80,0.98,1.0-vScr.y));float smearFade=max(clamp((pud-0.02)/0.03,0.0,1.0),clamp((wet-0.05)/0.05,0.0,1.0));float streakFade=clamp((pud-0.03)/0.03,0.0,1.0);vec3 reflAdd=(smear*smearFade*refl*ground*0.45*mix(0.05,1.0,pud)*(1.0-0.85*charZone)+streak*streakFade*wet*pud*0.32*uSpark*(1.0-0.85*charZone))*(1.0-0.8*skin);col+=softCap(reflAdd*uRefl,0.14,0.22*clamp(uRefl,0.5,1.8))*hud*g*notBar;col+=softHi((base+mc)*0.5,0.72)*bloom*1.28*hud*g;"+ // bloom from denoised base, not raw c: per-pixel specular noise bloomed as flicker while running; smear was ground-only: full-strength wash over dry ground and character legs; puddle-weight it and keep it off skin
       // edge separation for buildings/characters; edge from
       // base-blur for the same reason: c-blur let per-pixel noise
       // lift flat sky/fog and gate sparkle on/off while running.
       "float edge=length(base-blur);vec3 colPre=col;col*=1.0+min(edge,0.5)*min(0.35*uBuild*uStrength*uStruct,0.7)*(1.0-skin)*mix(0.3,1.0,hud);col=clamp(col,colPre-0.02,colPre+0.08);"+ // no extra *s01: uStrength already gates, doubling made it quadratic. Lift clamped: this multiply ran AFTER the sharpen halo guard and could push edges 2x past neighbours (ringing/shimmer while moving)
       // semantic-ish masks: skin / foliage / glass relight (DLSS5 material approximation)
-      "col+=skin*vec3(0.045,0.018,0.004)*uChar*s01*mix(0.3,1.0,hud);"+ // mask adds were full-strength in the HUD band: green/blue/skin-tone HUD icons got leaf/glass/skin shifts
+      "col+=skin*vec3(0.07,0.03,0.008)*uChar*g*mix(0.3,1.0,hud);"+ // mask adds were full-strength in the HUD band: green/blue/skin-tone HUD icons got leaf/glass/skin shifts
       "float mx=max(mc.r,max(mc.g,mc.b));float mn=min(mc.r,min(mc.g,mc.b));float satv=(mx-mn)/max(mx,0.001);"
-      +"float leaf=smoothstep(0.02,0.14,mc.g-max(mc.r,mc.b))*smoothstep(0.12,0.35,satv);col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*s01*mix(0.3,1.0,hud);"+
-      "float glass=smoothstep(0.05,0.2,mc.b-mc.r)*smoothstep(0.35,0.75,cLum)*(1.0-smoothstep(0.55,0.85,vScr.y)*(1.0-smoothstep(0.02,0.08,edge)));col+=glass*vec3(0.02,0.035,0.06)*uRefl*uBuild*s01*mix(0.3,1.0,hud);"+
+      +"float leaf=smoothstep(0.02,0.14,mc.g-max(mc.r,mc.b))*smoothstep(0.12,0.35,satv);col+=leaf*vec3(-0.015,0.085,0.01)*uPlant*g*mix(0.3,1.0,hud);"+
+      "float glass=smoothstep(0.05,0.2,mc.b-mc.r)*smoothstep(0.35,0.75,cLum)*(1.0-smoothstep(0.55,0.85,vScr.y)*(1.0-smoothstep(0.02,0.08,edge)));col+=glass*vec3(0.03,0.055,0.095)*uRefl*uBuild*g*mix(0.3,1.0,hud);"+
       // rain sparkle: feature-anchored, NOT screen cells (the old 4px
       // screen grid swam across the ground while walking). But the
       // colour hash must be CONTINUOUS in mc: floor(mc*24)+step(0.93,h)
@@ -396,6 +396,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         hasFrame=false; frame=false; frameSt=null; hasPrev=false; firstDrawn=false;
         if(oldSt!=null){try{oldSt.setOnFrameAvailableListener(null);oldSt.release();}catch(Throwable ignored){}}
         if(oldSurface!=null){try{oldSurface.release();}catch(Throwable ignored){}} }
+    void renotifySurface(){Surface s=cachedSurface;Consumer<Surface> r=ready;
+        if(s!=null&&s.isValid()&&r!=null)try{r.accept(s);}catch(Throwable ignored){} poke();}
     void setFpsListener(Consumer<Integer> l){fpsL=l;
         // Replay the first-frame signal if the listener attaches after the
         // first draw (service sets it after addView): notifiedFirst is
@@ -463,7 +465,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE);
         st=null;
-        for(int i=0;i<3&&st==null;i++){try{ st=new SurfaceTexture(tex); st.setOnFrameAvailableListener(this); }
+        for(int i=0;i<3&&st==null;i++){try{ st=new SurfaceTexture(tex); st.setOnFrameAvailableListener(this,new android.os.Handler(android.os.Looper.getMainLooper())); }
             catch(Throwable e){ android.util.Log.e("aigfx","SurfaceTexture",e); st=null; }}
         if(st==null){ cachedSurface=null;
             if(oldSt!=null){try{oldSt.setOnFrameAvailableListener(null);oldSt.release();}catch(Throwable ignored){}}
@@ -986,7 +988,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
             else sameMode=1;
             if(bypass)commitPending=false; }
         readProbe(nowNs); // before any of this frame's GPU work: last frame's probe is already done, no pipeline drain in this frame's critical path. Runs on same-mode redraws too, so a static scene still reports the pending sample
-        float tCas=quality<0.5f?(sStrength*sThermal>0.01f?0.004f:0f):Math.min(0.65f,sStrength*sThermal*0.65f); // 0.004 sentinel: LQ dither-only (banding returned exactly when hot); strength0 stays exact 0 // strength slider to 200% bypassed the 0.65 cap (CAS 1.0 = 4.8x Nyquist flicker gain while running)
+        float tCas=quality<0.5f?(sStrength*sThermal>0.01f?0.004f:0f):Math.min(1.0f,sStrength*sThermal*0.85f); // 0.004 sentinel: LQ dither-only (banding returned exactly when hot); strength0 stays exact 0 // strength slider to 200% bypassed the 0.65 cap (CAS 1.0 = 4.8x Nyquist flicker gain while running)
         if(sCas<0f)sCas=tCas;else sCas+=(tCas-sCas)*(1f-(float)Math.pow(0.90f,Math.max(0.25f,Math.min(2f,ctrlDt)))); // LQ: CAS taps off (heat), faded so tier flip does not pop sharpness
         float tSpark=quality>0.5f?1f:0f; if(sSpark<0f)sSpark=tSpark;else sSpark=lerpK(sSpark,tSpark,0.08f); // sparkle was gated on raw tier: glints vanished in one frame entering LQ (flip pop bundle)
         if(sameMode==2){
