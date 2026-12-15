@@ -15,6 +15,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     SurfaceTexture st; int tex, prog, progComp, progCopy; volatile boolean frame; boolean hasPrev; Surface cachedSurface;
     int[] fbo=new int[3]; int[] fboTex=new int[3]; int hist=1,out=2; // 0=enhance, hist=prev blended, out=new blended
     Consumer<Surface> ready; Consumer<Integer> fpsL; long lastT; int frames;
+    volatile float captureScale=1f; volatile float thermalFactor=1f;
+    java.util.HashMap<String,Integer> uni=new java.util.HashMap<>();
+    int U(int pr,String n){String k=pr+":"+n;Integer v=uni.get(k);if(v==null){v=GLES20.glGetUniformLocation(pr,n);uni.put(k,v);}return v;}
     float[] mtx=new float[16];
     static final String VS="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;uniform mat4 uMtx;"+
       "void main(){gl_Position=aPos;vUv=(uMtx*vec4(aUv,0.,1.)).xy;}";
@@ -23,6 +26,11 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "uniform float uStrength;uniform float uRefl;uniform float uChar;uniform float uBuild;uniform float uPlant;"+
       "uniform float uStruct;uniform float uTone;uniform float uDenoise;uniform float uTime;uniform float uWet;"+
       "vec3 samp(vec2 uv){return texture2D(uTex,clamp(uv,0.001,0.999)).rgb;}"+
+      "vec3 gt(vec3 x){float P=1.0;float a=1.0;float m=0.22;float l=0.4;float cc=1.33;float b=0.0;"+
+      "float l0=((P-m)*l)/a;"+
+      "vec3 w0=vec3(1.0)-smoothstep(vec3(0.0),vec3(m),x);vec3 w2=step(vec3(m+l0),x);vec3 w1=vec3(1.0)-w0-w2;"+
+      "vec3 T=m*pow(max(x,0.001)/m,vec3(cc))+b;vec3 S=vec3(P)-(P-m)*exp(-a*(x-(m+l0))/(P-m));vec3 L=vec3(m)+a*(x-m);"+
+      "return clamp(T*w0+L*w1+S*w2,0.0,1.0);}"+
       "void main(){vec2 px=1.0/uRes;vec3 c=samp(vUv);"+
       "vec3 blur=(samp(vUv+vec2(px.x,0.))+samp(vUv-vec2(px.x,0.))+samp(vUv+vec2(0.,px.y))+samp(vUv-vec2(0.,px.y)))*0.25;"+
       "float sharp=1.4;float sat=1.18;float con=1.08;float bloom=0.25;float refl=0.0;"+
@@ -46,13 +54,17 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "smear+=max(s-0.55,0.0);}smear/=6.0;"+
       "float ground=smoothstep(0.45,0.95,vUv.y);"+
       "vec3 streak=vec3(0.0);if(wet>0.01)for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;"+
-      "col+=smear*refl*uRefl*2.2;col+=streak*wet*ground*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
+      "float puddle=ground*smoothstep(0.55,0.25,lum)*smoothstep(0.35,0.12,length(c-vec3(lum)))*smoothstep(0.10,0.02,length(c-blur));"
+      +"float pud=clamp(0.25+1.6*puddle,0.0,1.6);"
+      +"col+=smear*refl*uRefl*2.2;col+=streak*wet*pud*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
       // edge separation for buildings/characters
       "float edge=length(c-blur);col+=edge*0.35*uBuild*uStrength*uStruct;"+
       // semantic-ish masks: skin / foliage / glass relight (DLSS5 material approximation)
-      "float skin=smoothstep(0.08,0.22,c.r-c.b)*smoothstep(0.02,0.12,c.r-c.g)*step(0.25,c.r);"+
+      "float cb=-0.1687*c.r-0.3313*c.g+0.5*c.b+0.5;float cr=0.5*c.r-0.4187*c.g-0.0813*c.b+0.5;"
+      +"float skin=smoothstep(0.03,0.0,abs(cb-0.40))*smoothstep(0.04,0.0,abs(cr-0.60))*step(0.18,c.r)*step(c.b,c.r);"+
       "col+=skin*vec3(0.045,0.018,0.004)*uChar*uTone;"+
-      "float leaf=smoothstep(0.03,0.16,c.g-max(c.r,c.b));col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*uTone;"+
+      "float mx=max(c.r,max(c.g,c.b));float mn=min(c.r,min(c.g,c.b));float satv=(mx-mn)/max(mx,0.001);"
+      +"float leaf=smoothstep(0.02,0.14,c.g-max(c.r,c.b))*smoothstep(0.12,0.35,satv);col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*uTone;"+
       "float glass=smoothstep(0.05,0.2,c.b-c.r)*smoothstep(0.35,0.75,lum);col+=glass*vec3(0.02,0.035,0.06)*uRefl;"+
       // HDR filmic tonemap, Tone Intensity analogue
       "vec2 cell=floor(vUv*uRes/3.0);float h=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453);"+
@@ -60,7 +72,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;"+
       "col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);"+
       "col=col/(1.0+max(col-0.85,0.0)*0.6);"
-      +"vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
+      +"vec3 filmic=gt(col);"+
       "col=mix(col,filmic,clamp(uTone,0.0,1.5)*0.45);"+
       "gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     static final String VS2="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;"+
@@ -69,13 +81,26 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     // Small change -> strong blend (no flicker); large change (fast run/turn) -> weak blend (no ghosting).
     // Previous colour is clamped near current (neighbourhood clamp) so trails cannot form.
     static final String FSC="precision mediump float;varying vec2 vUv;"+
-      "uniform sampler2D uCur;uniform sampler2D uPrev;uniform float uTemporal;uniform float uHasPrev;"+
-      "void main(){vec3 c=texture2D(uCur,vUv).rgb;vec3 p=texture2D(uPrev,vUv).rgb;"+
-      "p=clamp(p,c-0.08,c+0.08);float diff=length(c-p);"+
+      "uniform sampler2D uCur;uniform sampler2D uPrev;uniform float uTemporal;uniform float uHasPrev;uniform vec2 uRes;"+
+      "void main(){vec3 c=texture2D(uCur,vUv).rgb;vec2 px=1.0/uRes;"+
+      "vec3 mu=vec3(0.0);vec3 mu2=vec3(0.0);"+
+      "for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){vec3 s=texture2D(uCur,vUv+vec2(float(i),float(j))*px).rgb;mu+=s;mu2+=s*s;}"+
+      "mu/=9.0;vec3 sig=sqrt(max(mu2/9.0-mu*mu,0.0));"+
+      "vec3 p=texture2D(uPrev,vUv).rgb;float bd=dot(c-p,c-p);"+
+      "for(int k=0;k<8;k++){float ang=float(k)*0.785398;vec2 off=vec2(cos(ang),sin(ang))*px*3.0;"+
+      "vec3 q=texture2D(uPrev,vUv+off).rgb;float d=dot(c-q,c-q);if(d<bd){bd=d;p=q;}}"+
+      "p=clamp(p,mu-1.25*sig-0.02,mu+1.25*sig+0.02);float diff=length(c-p);"+
       "float a=uTemporal*exp(-diff*9.0)*uHasPrev;a=min(a,0.65);"+
       "gl_FragColor=vec4(mix(c,p,a),1.0);}";
-    static final String FSK="precision mediump float;varying vec2 vUv;uniform sampler2D uTex;"+
-      "void main(){gl_FragColor=texture2D(uTex,vUv);}";
+    // AMD CAS (approx) AFTER temporal blend: final crispness without amplifying flicker
+    static final String FSK="precision mediump float;varying vec2 vUv;uniform sampler2D uTex;uniform vec2 uRes;uniform float uCas;"+
+      "void main(){vec2 px=1.0/uRes;vec3 e=texture2D(uTex,vUv).rgb;"+
+      "vec3 b=texture2D(uTex,vUv-vec2(0.0,px.y)).rgb;vec3 d=texture2D(uTex,vUv-vec2(px.x,0.0)).rgb;"+
+      "vec3 f=texture2D(uTex,vUv+vec2(px.x,0.0)).rgb;vec3 h=texture2D(uTex,vUv+vec2(0.0,px.y)).rgb;"+
+      "vec3 mn=min(e,min(min(b,d),min(f,h)));vec3 mx=max(e,max(max(b,d),max(f,h)));"+
+      "vec3 amp=clamp(min(mn,1.0-mx)/max(mx,0.001),0.0,1.0);float w=-0.125-0.075*clamp(uCas,0.0,2.0);"+
+      "vec3 col=(b*w*amp+d*w*amp+f*w*amp+h*w*amp+e)/(1.0+4.0*w*amp);"+
+      "col=clamp(col,mn-0.03,mx+0.03);gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     public EnhanceView(Context ctx,int preset){ super(ctx); this.preset=preset;
         setEGLContextClientVersion(2); setEGLConfigChooser(8,8,8,8,0,0); setPreserveEGLContextOnPause(true); setRenderer(this); setRenderMode(RENDERMODE_WHEN_DIRTY); }
     void setSurfaceReady(Consumer<Surface> r){ready=r;if(cachedSurface!=null)r.accept(cachedSurface);}
@@ -88,7 +113,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
         st=new SurfaceTexture(tex); st.setOnFrameAvailableListener(this);
-        prog=makeProg(VS,FS); progComp=makeProg(VS2,FSC); progCopy=makeProg(VS2,FSK); hasPrev=false;
+        uni.clear(); prog=makeProg(VS,FS); progComp=makeProg(VS2,FSC); progCopy=makeProg(VS2,FSK); hasPrev=false;
         cachedSurface=new Surface(st);if(ready!=null)ready.accept(cachedSurface);
     }
     int makeProg(String vs,String fs){int pr=GLES20.glCreateProgram();
@@ -132,32 +157,32 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,fbo[0]);
         GLES20.glViewport(0,0,w,h);
         GLES20.glUseProgram(prog); bindQuad(prog,buf);
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog,"uMtx"),1,false,mtx,0);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(prog,"uRes"),w,h);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog,"uPreset"),preset);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uStrength"),sStrength);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uRefl"),sRefl);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uChar"),sChar);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uBuild"),sBuild);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uPlant"),sPlant);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uStruct"),sStruct);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uTone"),sTone);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uDenoise"),sDenoise);GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uTime"),(System.currentTimeMillis()%100000)/1000f);GLES20.glUniform1f(GLES20.glGetUniformLocation(prog,"uWet"),wet);
+        GLES20.glUniformMatrix4fv(U(prog,"uMtx"),1,false,mtx,0);
+        GLES20.glUniform2f(U(prog,"uRes"),w,h);
+        GLES20.glUniform1i(U(prog,"uPreset"),preset);
+        GLES20.glUniform1f(U(prog,"uStrength"),sStrength*thermalFactor);
+        GLES20.glUniform1f(U(prog,"uRefl"),sRefl);
+        GLES20.glUniform1f(U(prog,"uChar"),sChar);
+        GLES20.glUniform1f(U(prog,"uBuild"),sBuild);
+        GLES20.glUniform1f(U(prog,"uPlant"),sPlant);
+        GLES20.glUniform1f(U(prog,"uStruct"),sStruct);
+        GLES20.glUniform1f(U(prog,"uTone"),sTone);
+        GLES20.glUniform1f(U(prog,"uDenoise"),sDenoise);GLES20.glUniform1f(U(prog,"uTime"),(System.currentTimeMillis()%100000)/1000f);GLES20.glUniform1f(U(prog,"uWet"),wet);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,tex);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog,"uTex"),0);
+        GLES20.glUniform1i(U(prog,"uTex"),0);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
         // pass 2: temporal blend enhance+history into FBO[out] (never sample the bound target)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,fbo[out]);
         GLES20.glUseProgram(progComp); bindQuad(progComp,buf);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,fboTex[0]);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progComp,"uCur"),0);
+        GLES20.glUniform1i(U(progComp,"uCur"),0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,fboTex[hist]);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progComp,"uPrev"),1);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progComp,"uTemporal"),temporal);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progComp,"uHasPrev"),hasPrev?1f:0f);
+        GLES20.glUniform1i(U(progComp,"uPrev"),1);
+        GLES20.glUniform1f(U(progComp,"uTemporal"),temporal);GLES20.glUniform2f(U(progComp,"uRes"),w,h);
+        GLES20.glUniform1f(U(progComp,"uHasPrev"),hasPrev?1f:0f);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
         // pass 3: copy blended frame to screen
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,0);
@@ -165,7 +190,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glUseProgram(progCopy); bindQuad(progCopy,buf);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,fboTex[out]);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progCopy,"uTex"),0);
+        GLES20.glUniform1i(U(progCopy,"uTex"),0);GLES20.glUniform2f(U(progCopy,"uRes"),w,h);GLES20.glUniform1f(U(progCopy,"uCas"),sStrength*thermalFactor);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
         hasPrev=true; int tmp=hist;hist=out;out=tmp; // blended frame becomes next history
         frames++;long now=System.currentTimeMillis();

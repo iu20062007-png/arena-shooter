@@ -13,6 +13,8 @@ import android.widget.*;
 import android.graphics.Color;
 public class CaptureService extends Service {
     MediaProjection proj; VirtualDisplay vd; WindowManager wm; EnhanceView view; TextView fps; Button bubble; LinearLayout panel;
+    WindowManager.LayoutParams viewParams; int capW,capH,capDpi; android.hardware.display.DisplayManager.DisplayListener dispL;
+    android.os.PowerManager.OnThermalStatusChangedListener thermL;
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int startId){
         if(intent==null||intent.getParcelableExtra("data")==null){stopSelf();return START_NOT_STICKY;}
@@ -31,15 +33,16 @@ public class CaptureService extends Service {
         DisplayMetrics dm=new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
         view=new EnhanceView(this,preset);
         // FLAG_SECURE: overlay excluded from capture -> no feedback loop
+        capW=dm.widthPixels;capH=dm.heightPixels;capDpi=dm.densityDpi;
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(dm.widthPixels,dm.heightPixels,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
             WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT);
-        p.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap
+        p.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; viewParams=p;
         view.setVisibility(android.view.View.INVISIBLE); // until first frame (watchdog)
         view.setSurfaceReady(surface->{
-            if(vd==null){ vd=proj.createVirtualDisplay("aigfx",dm.widthPixels,dm.heightPixels,dm.densityDpi,
+            if(vd==null){ vd=proj.createVirtualDisplay("aigfx",Math.max(320,(int)(capW*view.captureScale)),Math.max(320,(int)(capH*view.captureScale)),capDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,null); }
             else vd.setSurface(surface);
         });
@@ -51,7 +54,7 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
             WindowManager.LayoutParams.FLAG_SECURE, PixelFormat.TRANSLUCENT);
-        fp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap fp.x=16; fp.y=16;
+        fp.gravity=Gravity.TOP|Gravity.START; fp.alpha=0.8f; fp.x=16; fp.y=16;
         wm.addView(fps,fp);
         view.setFpsListener(f->fps.post(()->{fps.setText("AI "+f+" FPS");view.setVisibility(android.view.View.VISIBLE);}));
 
@@ -62,7 +65,7 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
-        bp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap bp.x=24; bp.y=240;
+        bp.gravity=Gravity.TOP|Gravity.START; bp.alpha=0.8f; bp.x=24; bp.y=240;
         panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xE6101428); panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
         TextView title=new TextView(this); title.setText("جودة وقوة التحسين"); title.setTextColor(Color.WHITE); title.setTextSize(18); panel.addView(title);
@@ -76,6 +79,7 @@ public class CaptureService extends Service {
         panel.addView(slider("Denoise (تنظيف ضجيج)",100,v->view.denoise=v/100f));
         panel.addView(slider("ثبات الصورة (ضد الوميض)",55,v->view.temporal=v/100f));
         panel.addView(slider("أرض مبللة/مطر",0,v->view.wet=v/100f));
+        panel.addView(slider("دقة الالتقاط (أقل=أخف/أبرد)",100,v->{view.captureScale=Math.max(0.4f,Math.min(1f,v/100f));resizeCapture();}));
         panel.addView(toggle("مقارنة قبل/بعد (إطفاء التحسين)",v->view.strength=v?0f:1f));
         panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
         panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
@@ -87,7 +91,7 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
-        pp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap pp.x=24; pp.y=390;
+        pp.gravity=Gravity.TOP|Gravity.START; pp.alpha=0.8f; pp.x=24; pp.y=390;
         wm.addView(panel,pp); wm.addView(bubble,bp);
         bubble.setOnClickListener(v->panel.setVisibility(panel.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
         // drag bubble
@@ -97,8 +101,27 @@ public class CaptureService extends Service {
             if(e.getAction()==MotionEvent.ACTION_MOVE){bp.x=Math.max(0,ix+(int)(e.getRawX()-dx));bp.y=Math.max(0,iy+(int)(e.getRawY()-dy));wm.updateViewLayout(bubble,bp);return true;}
             if(e.getAction()==MotionEvent.ACTION_UP && System.currentTimeMillis()-down<250) bubble.performClick();
             return true;}});
+        // rotation / resize: follow display size, resize capture + overlay
+        dispL=new android.hardware.display.DisplayManager.DisplayListener(){
+          public void onDisplayAdded(int id){}
+          public void onDisplayRemoved(int id){}
+          public void onDisplayChanged(int id){ DisplayMetrics m2=new DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(m2);
+            if(m2.widthPixels!=capW||m2.heightPixels!=capH){capW=m2.widthPixels;capH=m2.heightPixels;capDpi=m2.densityDpi;
+              if(viewParams!=null&&view!=null){viewParams.width=capW;viewParams.height=capH;
+                try{wm.updateViewLayout(view,viewParams);}catch(Exception e){}}
+              resizeCapture(); } } };
+        ((android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE)).registerDisplayListener(dispL,null);
+        // thermal governor: hotter phone -> gentler enhancement, never sudden off (no flicker)
+        if(android.os.Build.VERSION.SDK_INT>=29){
+          android.os.PowerManager pm=(android.os.PowerManager)getSystemService(POWER_SERVICE);
+          thermL=status->{ float f=status>=3?0.45f:status==2?0.65f:status==1?0.85f:1f;
+            if(view!=null)view.thermalFactor=f; };
+          pm.addThermalStatusListener(thermL); }
         return START_NOT_STICKY;
     }
+    void resizeCapture(){ if(vd!=null&&view!=null){ try{vd.resize(Math.max(320,(int)(capW*view.captureScale)),
+        Math.max(320,(int)(capH*view.captureScale)),capDpi);}catch(Exception e){} } }
 
     LinearLayout slider(String label,int init,java.util.function.IntConsumer cb){
         LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);
@@ -114,6 +137,8 @@ public class CaptureService extends Service {
         Switch sw=new Switch(this);sw.setText(label);sw.setTextColor(Color.WHITE);sw.setChecked(!label.startsWith("مقارنة"));
         sw.setOnCheckedChangeListener((b,v)->cb.accept(v));return sw;}
     public void onDestroy(){
+        try{if(dispL!=null)((android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(dispL);}catch(Exception e){}
+        try{if(thermL!=null&&android.os.Build.VERSION.SDK_INT>=29)((android.os.PowerManager)getSystemService(POWER_SERVICE)).removeThermalStatusListener(thermL);}catch(Exception e){}
         if(vd!=null)vd.release(); if(proj!=null)proj.stop();
         try{if(view!=null)wm.removeView(view);}catch(Exception e){} try{if(fps!=null)wm.removeView(fps);}catch(Exception e){} try{if(bubble!=null)wm.removeView(bubble);}catch(Exception e){} try{if(panel!=null)wm.removeView(panel);}catch(Exception e){}
         super.onDestroy();
