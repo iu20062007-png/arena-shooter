@@ -70,6 +70,7 @@ public class CaptureService extends Service {
         panel.addView(slider("Denoise (تنظيف ضجيج)",100,v->view.denoise=v/100f));
         panel.addView(slider("ثبات الصورة (ضد الوميض)",55,v->view.temporal=v/100f));
         panel.addView(slider("أرض مبللة/مطر",0,v->view.wet=v/100f));
+        panel.addView(toggle("مقارنة قبل/بعد (إطفاء التحسين)",v->view.strength=v?0f:1f));
         panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
         panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
         panel.addView(toggle("تحسين النباتات",v->view.plantE=v?1f:0f));
@@ -108,7 +109,7 @@ public class CaptureService extends Service {
           public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}});
         l.addView(sb);return l;}
     Switch toggle(String label,java.util.function.Consumer<Boolean> cb){
-        Switch sw=new Switch(this);sw.setText(label);sw.setTextColor(Color.WHITE);sw.setChecked(true);
+        Switch sw=new Switch(this);sw.setText(label);sw.setTextColor(Color.WHITE);sw.setChecked(!label.startsWith("مقارنة"));
         sw.setOnCheckedChangeListener((b,v)->cb.accept(v));return sw;}
     public void onDestroy(){
         if(vd!=null)vd.release(); if(proj!=null)proj.stop();
