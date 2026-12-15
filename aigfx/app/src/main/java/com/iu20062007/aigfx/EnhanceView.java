@@ -42,7 +42,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       // fake reflection: vertical smear of bright areas + highlight bloom
       "vec3 smear=vec3(0.0);for(int i=1;i<=6;i++){vec3 s=samp(vUv+vec2(0.0,px.y*float(i)*6.0));"+
       "smear+=max(s-0.55,0.0);}smear/=6.0;"+
-      "float ground=smoothstep(0.45,0.95,vUv.y);""vec3 streak=vec3(0.0);for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;""col+=smear*refl*uRefl*2.2;col+=streak*wet*ground*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
+      "float ground=smoothstep(0.45,0.95,vUv.y);"+
+      "vec3 streak=vec3(0.0);for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;"+
+      "col+=smear*refl*uRefl*2.2;col+=streak*wet*ground*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
       // edge separation for buildings/characters
       "float edge=length(c-blur);col+=edge*0.35*uBuild*uStrength*uStruct;"+
       // semantic-ish masks: skin / foliage / glass relight (DLSS5 material approximation)
@@ -51,7 +53,11 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "float leaf=smoothstep(0.03,0.16,c.g-max(c.r,c.b));col+=leaf*vec3(-0.01,0.05,0.005)*uPlant*uTone;"+
       "float glass=smoothstep(0.05,0.2,c.b-c.r)*smoothstep(0.35,0.75,lum);col+=glass*vec3(0.02,0.035,0.06)*uRefl;"+
       // HDR filmic tonemap, Tone Intensity analogue
-      "vec2 cell=floor(vUv*uRes/3.0);float h=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453);""float tw=pow(0.5+0.5*sin(uTime*9.0+h*40.0),8.0);float spark=step(0.93,h)*tw;""col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;""col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);""vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
+      "vec2 cell=floor(vUv*uRes/3.0);float h=fract(sin(dot(cell,vec2(12.9898,78.233)))*43758.5453);"+
+      "float tw=pow(0.5+0.5*sin(uTime*9.0+h*40.0),8.0);float spark=step(0.93,h)*tw;"+
+      "col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;"+
+      "col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);"+
+      "vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
       "col=mix(col,filmic,clamp(uTone,0.0,1.5)*0.45);"+
       "gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     static final String VS2="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;"+
