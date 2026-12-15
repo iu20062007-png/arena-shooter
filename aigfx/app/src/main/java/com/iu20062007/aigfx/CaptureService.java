@@ -72,14 +72,14 @@ public class CaptureService extends Service {
 
         // Floating bubble + control panel (Muhammad design)
         bubble=new Button(this); bubble.setText("AI"); bubble.setTextColor(Color.WHITE);
-        bubble.setBackgroundColor(0xCC7B2FF7);
+        {android.graphics.drawable.GradientDrawable g=new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,new int[]{0xFF7B2FF7,0xFF00C2FF});g.setCornerRadius(65);g.setStroke(3,0xAAFFFFFF);bubble.setBackground(g);bubble.setTextSize(17);} 
         WindowManager.LayoutParams bp=new WindowManager.LayoutParams(130,130,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
         bp.gravity=Gravity.TOP|Gravity.START; bp.alpha=0.8f; bp.x=24; bp.y=240;
         panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xE6101428); panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
+        {android.graphics.drawable.GradientDrawable g=new android.graphics.drawable.GradientDrawable();g.setColor(0xF0101428);g.setCornerRadius(36);g.setStroke(2,0x557B2FF7);panel.setBackground(g);}  panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
         TextView title=new TextView(this); title.setText("جودة وقوة التحسين"); title.setTextColor(Color.WHITE); title.setTextSize(18); panel.addView(title);
         String[] q={"DLSS حدة","انعكاسات","طبيعة زاهية","شخصيات","Neural v2 (أقرب DLSS5)","Silver Palace: مطر وانعكاس أرض"};
         // preset is fixed at start in v1; quality buttons restart hint
@@ -96,6 +96,8 @@ public class CaptureService extends Service {
         panel.addView(slider("ثبات الصورة (ضد الوميض)",55,100,v->view.temporal=v/100f));
         panel.addView(slider("أرض مبللة/مطر",0,100,v->view.wet=v/100f));
         panel.addView(slider("دقة الالتقاط (أقل=أخف/أبرد)",100,100,v->{view.captureScale=Math.max(0.4f,Math.min(1f,v/100f));resizeCapture();}));
+        panel.addView(slider("تفاصيل AI تجريبي (Real-ESRGAN)",0,100,v->view.aiDetail=v/100f));
+        panel.addView(slider("عمق/ضباب (MiDaS تقريبي)",0,100,v->view.depthAmt=v/100f));
         panel.addView(toggle("مقارنة قبل/بعد (إطفاء التحسين)",v->view.strength=v?0f:1f));
         panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
         panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
