@@ -12,7 +12,7 @@ import javax.microedition.khronos.opengles.GL10;
 public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
     volatile int preset; volatile float wet=0f; volatile float strength=1f,refl=1f,charE=1f,buildE=1f,plantE=1f,structure=1f,tone=1f,denoise=1f,temporal=0.55f;
     float sStrength=1f,sRefl=1f,sChar=1f,sBuild=1f,sPlant=1f,sStruct=1f,sTone=1f,sDenoise=1f;
-    SurfaceTexture st; int tex, prog, progComp, progCopy; boolean frame, hasPrev;
+    SurfaceTexture st; int tex, prog, progComp, progCopy; volatile boolean frame; boolean hasPrev; Surface cachedSurface;
     int[] fbo=new int[3]; int[] fboTex=new int[3]; int hist=1,out=2; // 0=enhance, hist=prev blended, out=new blended
     Consumer<Surface> ready; Consumer<Integer> fpsL; long lastT; int frames;
     float[] mtx=new float[16];
@@ -42,10 +42,10 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "float lum=dot(col,vec3(0.299,0.587,0.114));"+
       "col=mix(vec3(lum),col,mix(1.0,sat,uStrength*(0.5+0.5*uPlant)));col=(col-0.5)*con+0.5;"+
       // fake reflection: vertical smear of bright areas + highlight bloom
-      "vec3 smear=vec3(0.0);for(int i=1;i<=6;i++){vec3 s=samp(vUv+vec2(0.0,px.y*float(i)*6.0));"+
+      "vec3 smear=vec3(0.0);if(refl>0.01)for(int i=1;i<=6;i++){vec3 s=samp(vUv+vec2(0.0,px.y*float(i)*6.0));"+
       "smear+=max(s-0.55,0.0);}smear/=6.0;"+
       "float ground=smoothstep(0.45,0.95,vUv.y);"+
-      "vec3 streak=vec3(0.0);for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;"+
+      "vec3 streak=vec3(0.0);if(wet>0.01)for(int i=1;i<=10;i++){float fi=float(i);vec2 suv=vUv+vec2(sin(vUv.y*180.0+uTime*3.0+fi)*px.x*2.0,px.y*fi*7.0);streak+=max(samp(suv)-0.42,0.0)*(1.0-fi/12.0);}streak/=5.0;"+
       "col+=smear*refl*uRefl*2.2;col+=streak*wet*ground*uRefl*1.6;col+=max(c-0.72,0.0)*bloom;"+
       // edge separation for buildings/characters
       "float edge=length(c-blur);col+=edge*0.35*uBuild*uStrength*uStruct;"+
@@ -77,8 +77,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     static final String FSK="precision mediump float;varying vec2 vUv;uniform sampler2D uTex;"+
       "void main(){gl_FragColor=texture2D(uTex,vUv);}";
     public EnhanceView(Context ctx,int preset){ super(ctx); this.preset=preset;
-        setEGLContextClientVersion(2); setRenderer(this); setRenderMode(RENDERMODE_WHEN_DIRTY); }
-    void setSurfaceReady(Consumer<Surface> r){ready=r;}
+        setEGLContextClientVersion(2); setEGLConfigChooser(8,8,8,8,0,0); setPreserveEGLContextOnPause(true); setRenderer(this); setRenderMode(RENDERMODE_WHEN_DIRTY); }
+    void setSurfaceReady(Consumer<Surface> r){ready=r;if(cachedSurface!=null)r.accept(cachedSurface);}
     void setFpsListener(Consumer<Integer> l){fpsL=l;}
     public void onFrameAvailable(SurfaceTexture s){frame=true;requestRender();}
     int shader(int type,String src){int s=GLES20.glCreateShader(type);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);int[] ok=new int[1];GLES20.glGetShaderiv(s,GLES20.GL_COMPILE_STATUS,ok,0);if(ok[0]==0)android.util.Log.e("aigfx","shader: "+GLES20.glGetShaderInfoLog(s));return s;}
@@ -89,7 +89,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
         st=new SurfaceTexture(tex); st.setOnFrameAvailableListener(this);
         prog=makeProg(VS,FS); progComp=makeProg(VS2,FSC); progCopy=makeProg(VS2,FSK); hasPrev=false;
-        if(ready!=null)ready.accept(new Surface(st));
+        cachedSurface=new Surface(st);if(ready!=null)ready.accept(cachedSurface);
     }
     int makeProg(String vs,String fs){int pr=GLES20.glCreateProgram();
         GLES20.glAttachShader(pr,shader(GLES20.GL_VERTEX_SHADER,vs));

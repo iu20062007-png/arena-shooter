@@ -16,7 +16,7 @@ public class CaptureService extends Service {
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int startId){
         if(intent==null||intent.getParcelableExtra("data")==null){stopSelf();return START_NOT_STICKY;}
-        if(view!=null){stopSelf();} // restart cleanly instead of stacking overlays
+        if(view!=null){return START_NOT_STICKY;} // already running: keep session, ignore new start
         NotificationChannel ch=new NotificationChannel("cap","تحسين الجرافك",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
         Notification n=new Notification.Builder(this,"cap").setContentTitle("محسّن الجرافك AI شغال")
@@ -36,7 +36,13 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
             WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT);
-        p.gravity=Gravity.TOP|Gravity.START;
+        p.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap
+        view.setVisibility(android.view.View.INVISIBLE); // until first frame (watchdog)
+        view.setSurfaceReady(surface->{
+            if(vd==null){ vd=proj.createVirtualDisplay("aigfx",dm.widthPixels,dm.heightPixels,dm.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,null); }
+            else vd.setSurface(surface);
+        });
         wm.addView(view,p);
         fps=new TextView(this); fps.setTextColor(0xFF00FF88); fps.setTextSize(14);
         fps.setBackgroundColor(0x66000000); fps.setPadding(12,4,12,4);
@@ -45,9 +51,9 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
             WindowManager.LayoutParams.FLAG_SECURE, PixelFormat.TRANSLUCENT);
-        fp.gravity=Gravity.TOP|Gravity.START; fp.x=16; fp.y=16;
+        fp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap fp.x=16; fp.y=16;
         wm.addView(fps,fp);
-        view.setFpsListener(f->fps.post(()->fps.setText("AI "+f+" FPS")));
+        view.setFpsListener(f->fps.post(()->{fps.setText("AI "+f+" FPS");view.setVisibility(android.view.View.VISIBLE);}));
 
         // Floating bubble + control panel (Muhammad design)
         bubble=new Button(this); bubble.setText("AI"); bubble.setTextColor(Color.WHITE);
@@ -56,7 +62,7 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
-        bp.gravity=Gravity.TOP|Gravity.START; bp.x=24; bp.y=240;
+        bp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap bp.x=24; bp.y=240;
         panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xE6101428); panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
         TextView title=new TextView(this); title.setText("جودة وقوة التحسين"); title.setTextColor(Color.WHITE); title.setTextSize(18); panel.addView(title);
@@ -81,7 +87,7 @@ public class CaptureService extends Service {
             WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
-        pp.gravity=Gravity.TOP|Gravity.START; pp.x=24; pp.y=390;
+        pp.gravity=Gravity.TOP|Gravity.START; p.alpha=0.8f; // Android12+ touch pass-through cap pp.x=24; pp.y=390;
         wm.addView(panel,pp); wm.addView(bubble,bp);
         bubble.setOnClickListener(v->panel.setVisibility(panel.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
         // drag bubble
@@ -91,10 +97,6 @@ public class CaptureService extends Service {
             if(e.getAction()==MotionEvent.ACTION_MOVE){bp.x=Math.max(0,ix+(int)(e.getRawX()-dx));bp.y=Math.max(0,iy+(int)(e.getRawY()-dy));wm.updateViewLayout(bubble,bp);return true;}
             if(e.getAction()==MotionEvent.ACTION_UP && System.currentTimeMillis()-down<250) bubble.performClick();
             return true;}});
-        view.setSurfaceReady(surface->{
-            vd=proj.createVirtualDisplay("aigfx",dm.widthPixels,dm.heightPixels,dm.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,null);
-        });
         return START_NOT_STICKY;
     }
 

@@ -32,7 +32,10 @@ public class MainActivity extends Activity {
                 Toast.makeText(this,"فعّل الظهور فوق التطبيقات ثم ارجع",Toast.LENGTH_LONG).show(); return;
             }
             MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
-            startActivityForResult(m.createScreenCaptureIntent(), 7);
+            android.content.Intent cap = android.os.Build.VERSION.SDK_INT>=34
+                ? m.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                : m.createScreenCaptureIntent();
+            startActivityForResult(cap, 7);
         });
         Button stop=new Button(this); stop.setText("إيقاف");
         stop.setOnClickListener(v->stopService(new Intent(this,CaptureService.class)));
@@ -40,6 +43,7 @@ public class MainActivity extends Activity {
         ScrollView sv=new ScrollView(this);sv.addView(root);setContentView(sv);
     }
     protected void onActivityResult(int req,int res,Intent data){
+        if(req==7 && res!=RESULT_OK) Toast.makeText(this,"ما انعطى إذن الالتقاط",Toast.LENGTH_LONG).show();
         if(req==7 && res==RESULT_OK && data!=null){
             Intent i=new Intent(this,CaptureService.class);
             i.putExtra("code",res); i.putExtra("data",data); i.putExtra("preset",preset);
