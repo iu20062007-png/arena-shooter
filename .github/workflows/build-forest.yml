@@ -1,0 +1,89 @@
+name: Build forest game APK (Godot)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-forest.yml"
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.4.1"
+  GODOT_DIR: ${{ github.workspace }}/.godot-bin
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch forest source (Google Drive)
+        run: |
+          mkdir -p work
+          curl -fL -o /tmp/forest-source.zip "https://drive.usercontent.google.com/download?id=1ju_KTgO5ofU86ZAohdzahxfOhwQBxRJW&export=download&confirm=t"
+          ls -la /tmp/forest-source.zip
+          unzip -q -o /tmp/forest-source.zip -d work
+          mv work/project project
+          test -f project/project.godot
+          test -f project/ci/release.keystore
+          test -f project/export_presets.cfg
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p "$GODOT_DIR"
+          cd "$GODOT_DIR"
+          curl -fL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip
+          chmod +x "Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          unzip -q templates.tpz -d tpz
+          cp -r tpz/templates/. "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+      - name: Install Android build template into the project
+        run: |
+          mkdir -p project/android/build
+          unzip -q -o "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" -d project/android/build
+          echo "${GODOT_VERSION}.stable" > project/android/.build_version
+          touch project/android/build/.gdignore
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Import project (headless)
+        run: |
+          "$GODOT_DIR/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --import --path project
+
+      - name: Export Android APK
+        run: |
+          mkdir -p build
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$GITHUB_WORKSPACE/project/ci/release.keystore"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER=release
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=arena2026release
+          "$GODOT_DIR/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path project --export-release "Android" "$GITHUB_WORKSPACE/build/forest-game.apk"
+          ls -la build/
+
+      - name: Publish APK to release `forest-v1`
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: forest-v1
+          name: لعبة الغابة v1
+          files: build/forest-game.apk
+          fail_on_unmatched_files: true
