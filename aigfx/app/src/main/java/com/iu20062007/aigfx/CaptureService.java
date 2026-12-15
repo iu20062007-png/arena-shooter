@@ -1,0 +1,111 @@
+package com.iu20062007.aigfx;
+import android.app.*;
+import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.IBinder;
+import android.util.DisplayMetrics;
+import android.view.*;
+import android.widget.*;
+import android.graphics.Color;
+public class CaptureService extends Service {
+    MediaProjection proj; VirtualDisplay vd; WindowManager wm; EnhanceView view; TextView fps; Button bubble; LinearLayout panel;
+    public IBinder onBind(Intent i){return null;}
+    public int onStartCommand(Intent intent,int flags,int startId){
+        NotificationChannel ch=new NotificationChannel("cap","تحسين الجرافك",NotificationManager.IMPORTANCE_LOW);
+        getSystemService(NotificationManager.class).createNotificationChannel(ch);
+        Notification n=new Notification.Builder(this,"cap").setContentTitle("محسّن الجرافك AI شغال")
+            .setSmallIcon(android.R.drawable.ic_dialog_info).build();
+        startForeground(1,n);
+        int code=intent.getIntExtra("code",0); Intent data=intent.getParcelableExtra("data");
+        int preset=intent.getIntExtra("preset",0);
+        MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
+        proj=m.getMediaProjection(code,data);
+        wm=(WindowManager)getSystemService(WINDOW_SERVICE);
+        DisplayMetrics dm=new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
+        view=new EnhanceView(this,preset);
+        // FLAG_SECURE: overlay excluded from capture -> no feedback loop
+        WindowManager.LayoutParams p=new WindowManager.LayoutParams(dm.widthPixels,dm.heightPixels,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
+            WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT);
+        p.gravity=Gravity.TOP|Gravity.START;
+        wm.addView(view,p);
+        fps=new TextView(this); fps.setTextColor(0xFF00FF88); fps.setTextSize(14);
+        fps.setBackgroundColor(0x66000000); fps.setPadding(12,4,12,4);
+        WindowManager.LayoutParams fp=new WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
+            WindowManager.LayoutParams.FLAG_SECURE, PixelFormat.TRANSLUCENT);
+        fp.gravity=Gravity.TOP|Gravity.START; fp.x=16; fp.y=16;
+        wm.addView(fps,fp);
+        view.setFpsListener(f->fps.post(()->fps.setText("AI "+f+" FPS")));
+
+        // Floating bubble + control panel (Muhammad design)
+        bubble=new Button(this); bubble.setText("AI"); bubble.setTextColor(Color.WHITE);
+        bubble.setBackgroundColor(0xCC7B2FF7);
+        WindowManager.LayoutParams bp=new WindowManager.LayoutParams(130,130,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
+            PixelFormat.TRANSLUCENT);
+        bp.gravity=Gravity.TOP|Gravity.START; bp.x=24; bp.y=240;
+        panel=new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xE6101428); panel.setPadding(28,20,28,20); panel.setVisibility(android.view.View.GONE);
+        TextView title=new TextView(this); title.setText("جودة وقوة التحسين"); title.setTextColor(Color.WHITE); title.setTextSize(18); panel.addView(title);
+        String[] q={"DLSS حدة","انعكاسات","طبيعة زاهية","شخصيات","Neural v2 (أقرب DLSS5)"};
+        // preset is fixed at start in v1; quality buttons restart hint
+        for(int i=0;i<q.length;i++){final int idx=i;Button b=new Button(this);b.setText(q[i]);b.setOnClickListener(v->view.preset=idx);panel.addView(b);}
+        panel.addView(slider("قوة التحسين",100,v->view.strength=v/100f));
+        panel.addView(slider("قوة الانعكاسات",100,v->view.refl=v/100f));
+        panel.addView(slider("Structure Intensity (تفاصيل)",100,v->view.structure=v/100f));
+        panel.addView(slider("Tone Intensity (إضاءة/ألوان)",100,v->view.tone=v/100f));
+        panel.addView(slider("Denoise (تنظيف ضجيج)",100,v->view.denoise=v/100f));
+        panel.addView(slider("ثبات الصورة (ضد الوميض)",55,v->view.temporal=v/100f));
+        panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
+        panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
+        panel.addView(toggle("تحسين النباتات",v->view.plantE=v?1f:0f));
+        Button close=new Button(this); close.setText("إغلاق النافذة");
+        close.setOnClickListener(v->panel.setVisibility(android.view.View.GONE)); panel.addView(close);
+        WindowManager.LayoutParams pp=new WindowManager.LayoutParams(560,
+            WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
+            PixelFormat.TRANSLUCENT);
+        pp.gravity=Gravity.TOP|Gravity.START; pp.x=24; pp.y=390;
+        wm.addView(panel,pp); wm.addView(bubble,bp);
+        bubble.setOnClickListener(v->panel.setVisibility(panel.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
+        // drag bubble
+        bubble.setOnTouchListener(new android.view.View.OnTouchListener(){float dx,dy;int ix,iy;long down;
+          public boolean onTouch(android.view.View v,MotionEvent e){
+            if(e.getAction()==MotionEvent.ACTION_DOWN){dx=e.getRawX();dy=e.getRawY();ix=bp.x;iy=bp.y;down=System.currentTimeMillis();return true;}
+            if(e.getAction()==MotionEvent.ACTION_MOVE){bp.x=ix+(int)(e.getRawX()-dx);bp.y=iy+(int)(e.getRawY()-dy);wm.updateViewLayout(bubble,bp);return true;}
+            if(e.getAction()==MotionEvent.ACTION_UP && System.currentTimeMillis()-down<250) bubble.performClick();
+            return true;}});
+        view.setSurfaceReady(surface->{
+            vd=proj.createVirtualDisplay("aigfx",dm.widthPixels,dm.heightPixels,dm.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,null);
+        });
+        return START_NOT_STICKY;
+    }
+
+    LinearLayout slider(String label,int init,java.util.function.IntConsumer cb){
+        LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);
+        TextView t=new TextView(this);t.setText(label);t.setTextColor(Color.WHITE);l.addView(t);
+        SeekBar sb=new SeekBar(this);sb.setMax(200);sb.setProgress(init);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+          public void onProgressChanged(SeekBar s,int v,boolean u){cb.accept(v);}
+          public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}});
+        l.addView(sb);return l;}
+    Switch toggle(String label,java.util.function.Consumer<Boolean> cb){
+        Switch sw=new Switch(this);sw.setText(label);sw.setTextColor(Color.WHITE);sw.setChecked(true);
+        sw.setOnCheckedChangeListener((b,v)->cb.accept(v));return sw;}
+    public void onDestroy(){
+        if(vd!=null)vd.release(); if(proj!=null)proj.stop();
+        if(view!=null)wm.removeView(view); if(fps!=null)wm.removeView(fps); if(bubble!=null)wm.removeView(bubble); if(panel!=null)wm.removeView(panel);
+        super.onDestroy();
+    }
+}
