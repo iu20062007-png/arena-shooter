@@ -15,6 +15,8 @@ public class CaptureService extends Service {
     MediaProjection proj; VirtualDisplay vd; WindowManager wm; EnhanceView view; TextView fps; Button bubble; LinearLayout panel;
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int startId){
+        if(intent==null||intent.getParcelableExtra("data")==null){stopSelf();return START_NOT_STICKY;}
+        if(view!=null){stopSelf();} // restart cleanly instead of stacking overlays
         NotificationChannel ch=new NotificationChannel("cap","تحسين الجرافك",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
         Notification n=new Notification.Builder(this,"cap").setContentTitle("محسّن الجرافك AI شغال")
@@ -24,6 +26,7 @@ public class CaptureService extends Service {
         int preset=intent.getIntExtra("preset",0);
         MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
         proj=m.getMediaProjection(code,data);
+        proj.registerCallback(new MediaProjection.Callback(){public void onStop(){stopSelf();}},null);
         wm=(WindowManager)getSystemService(WINDOW_SERVICE);
         DisplayMetrics dm=new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm);
         view=new EnhanceView(this,preset);
@@ -70,6 +73,7 @@ public class CaptureService extends Service {
         panel.addView(toggle("تحسين الشخصيات",v->view.charE=v?1f:0f));
         panel.addView(toggle("تحسين البنايات",v->view.buildE=v?1f:0f));
         panel.addView(toggle("تحسين النباتات",v->view.plantE=v?1f:0f));
+        Button stopB=new Button(this); stopB.setText("إيقاف التحسين"); stopB.setOnClickListener(v->stopSelf()); panel.addView(stopB);
         Button close=new Button(this); close.setText("إغلاق النافذة");
         close.setOnClickListener(v->panel.setVisibility(android.view.View.GONE)); panel.addView(close);
         WindowManager.LayoutParams pp=new WindowManager.LayoutParams(560,
@@ -83,7 +87,7 @@ public class CaptureService extends Service {
         bubble.setOnTouchListener(new android.view.View.OnTouchListener(){float dx,dy;int ix,iy;long down;
           public boolean onTouch(android.view.View v,MotionEvent e){
             if(e.getAction()==MotionEvent.ACTION_DOWN){dx=e.getRawX();dy=e.getRawY();ix=bp.x;iy=bp.y;down=System.currentTimeMillis();return true;}
-            if(e.getAction()==MotionEvent.ACTION_MOVE){bp.x=ix+(int)(e.getRawX()-dx);bp.y=iy+(int)(e.getRawY()-dy);wm.updateViewLayout(bubble,bp);return true;}
+            if(e.getAction()==MotionEvent.ACTION_MOVE){bp.x=Math.max(0,ix+(int)(e.getRawX()-dx));bp.y=Math.max(0,iy+(int)(e.getRawY()-dy));wm.updateViewLayout(bubble,bp);return true;}
             if(e.getAction()==MotionEvent.ACTION_UP && System.currentTimeMillis()-down<250) bubble.performClick();
             return true;}});
         view.setSurfaceReady(surface->{
@@ -95,10 +99,12 @@ public class CaptureService extends Service {
 
     LinearLayout slider(String label,int init,java.util.function.IntConsumer cb){
         LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);
-        TextView t=new TextView(this);t.setText(label);t.setTextColor(Color.WHITE);l.addView(t);
-        SeekBar sb=new SeekBar(this);sb.setMax(200);sb.setProgress(init);
+        android.content.SharedPreferences sp=getSharedPreferences("aigfx",MODE_PRIVATE);
+        int saved=sp.getInt(label,init); cb.accept(saved);
+        TextView t=new TextView(this);t.setText(label+"  "+saved+"%");t.setTextColor(Color.WHITE);l.addView(t);
+        SeekBar sb=new SeekBar(this);sb.setMax(200);sb.setProgress(saved);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-          public void onProgressChanged(SeekBar s,int v,boolean u){cb.accept(v);}
+          public void onProgressChanged(SeekBar s,int v,boolean u){cb.accept(v);t.setText(label+"  "+v+"%");sp.edit().putInt(label,v).apply();}
           public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}});
         l.addView(sb);return l;}
     Switch toggle(String label,java.util.function.Consumer<Boolean> cb){
@@ -106,7 +112,7 @@ public class CaptureService extends Service {
         sw.setOnCheckedChangeListener((b,v)->cb.accept(v));return sw;}
     public void onDestroy(){
         if(vd!=null)vd.release(); if(proj!=null)proj.stop();
-        if(view!=null)wm.removeView(view); if(fps!=null)wm.removeView(fps); if(bubble!=null)wm.removeView(bubble); if(panel!=null)wm.removeView(panel);
+        try{if(view!=null)wm.removeView(view);}catch(Exception e){} try{if(fps!=null)wm.removeView(fps);}catch(Exception e){} try{if(bubble!=null)wm.removeView(bubble);}catch(Exception e){} try{if(panel!=null)wm.removeView(panel);}catch(Exception e){}
         super.onDestroy();
     }
 }

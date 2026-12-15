@@ -11,6 +11,9 @@ public class MainActivity extends Activity {
     static int preset = 0;
     String[] names = {"وضع DLSS: حدة + وضوح","وضع الانعكاسات: لمعة وانعكاس","وضع الطبيعة: نباتات وبنايات زاهية","وضع الشخصيات: تفاصيل الوجوه والملابس","وضع Neural v2: أقرب تقليد DLSS5 (إضاءة+مواد+تنظيف)","وضع Silver Palace: مطر، انعكاس أرض مبللة، إضاءة أقوى"};
     protected void onCreate(Bundle b){ super.onCreate(b);
+        preset=getSharedPreferences("aigfx",MODE_PRIVATE).getInt("preset",5);
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},3);
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER); root.setPadding(48,48,48,48);
         root.setBackgroundColor(0xFF0B1020);
@@ -19,8 +22,8 @@ public class MainActivity extends Activity {
         s.setTextColor(0xFFB8C4E0); s.setGravity(Gravity.CENTER); s.setPadding(0,24,0,24);
         root.addView(t); root.addView(s);
         RadioGroup rg=new RadioGroup(this);
-        for(int i=0;i<names.length;i++){ RadioButton rb=new RadioButton(this); rb.setText(names[i]); rb.setTextColor(0xFFFFFFFF); rb.setId(i); if(i==0)rb.setChecked(true); rg.addView(rb); }
-        rg.setOnCheckedChangeListener((g,id)->preset=id);
+        for(int i=0;i<names.length;i++){ RadioButton rb=new RadioButton(this); rb.setText(names[i]); rb.setTextColor(0xFFFFFFFF); rb.setId(i); if(i==preset)rb.setChecked(true); rg.addView(rb); }
+        rg.setOnCheckedChangeListener((g,id)->{preset=id;getSharedPreferences("aigfx",MODE_PRIVATE).edit().putInt("preset",id).apply();});
         root.addView(rg);
         Button start=new Button(this); start.setText("تشغيل التحسين");
         start.setOnClickListener(v->{
@@ -34,7 +37,7 @@ public class MainActivity extends Activity {
         Button stop=new Button(this); stop.setText("إيقاف");
         stop.setOnClickListener(v->stopService(new Intent(this,CaptureService.class)));
         root.addView(start); root.addView(stop);
-        setContentView(root);
+        ScrollView sv=new ScrollView(this);sv.addView(root);setContentView(sv);
     }
     protected void onActivityResult(int req,int res,Intent data){
         if(req==7 && res==RESULT_OK && data!=null){

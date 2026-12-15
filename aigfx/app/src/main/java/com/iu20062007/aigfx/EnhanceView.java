@@ -36,7 +36,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "vec3 s=samp(vUv+vec2(float(i)*px.x*2.0,float(j)*px.y*2.0));"+
       "float w=exp(-dot(s-c,s-c)*28.0);dn+=s*w;wsum+=w;}dn/=wsum;"+
       "vec3 base=mix(c,dn,clamp(uDenoise,0.0,1.0)*0.65);"+
-      "vec3 col=base+(base-blur)*sharp*uStrength*uStruct*(0.6+0.4*uChar);"+
+      "vec3 col=base+(base-blur)*sharp*uStrength*uStruct*(0.6+0.4*uChar);"
+      +"col=clamp(col,min(base,blur)-0.06,max(base,blur)+0.06);" // CAS halo guard: no ringing edges
+      +"float lc=dot(base-blur,vec3(0.333));col+=lc*0.18*uStruct*uStrength;"+
       "float lum=dot(col,vec3(0.299,0.587,0.114));"+
       "col=mix(vec3(lum),col,mix(1.0,sat,uStrength*(0.5+0.5*uPlant)));col=(col-0.5)*con+0.5;"+
       // fake reflection: vertical smear of bright areas + highlight bloom
@@ -57,7 +59,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
       "float tw=pow(0.5+0.5*sin(uTime*9.0+h*40.0),8.0);float spark=step(0.93,h)*tw;"+
       "col+=spark*wet*ground*smoothstep(0.25,0.7,lum)*vec3(0.5,0.6,0.75)*uRefl;"+
       "col+=wet*(1.0-lum)*vec3(0.012,0.02,0.035)*uTone;col=mix(col,col*vec3(0.96,1.0,1.08),wet*0.5);"+
-      "vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
+      "col=col/(1.0+max(col-0.85,0.0)*0.6);"
+      +"vec3 filmic=col*(2.51*col+0.03)/(col*(2.43*col+0.59)+0.14);"+
       "col=mix(col,filmic,clamp(uTone,0.0,1.5)*0.45);"+
       "gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}";
     static final String VS2="attribute vec4 aPos;attribute vec2 aUv;varying vec2 vUv;"+
@@ -68,8 +71,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     static final String FSC="precision mediump float;varying vec2 vUv;"+
       "uniform sampler2D uCur;uniform sampler2D uPrev;uniform float uTemporal;uniform float uHasPrev;"+
       "void main(){vec3 c=texture2D(uCur,vUv).rgb;vec3 p=texture2D(uPrev,vUv).rgb;"+
-      "p=clamp(p,c-0.12,c+0.12);float diff=length(c-p);"+
-      "float a=uTemporal*exp(-diff*7.0)*uHasPrev;a=min(a,0.6);"+
+      "p=clamp(p,c-0.08,c+0.08);float diff=length(c-p);"+
+      "float a=uTemporal*exp(-diff*9.0)*uHasPrev;a=min(a,0.65);"+
       "gl_FragColor=vec4(mix(c,p,a),1.0);}";
     static final String FSK="precision mediump float;varying vec2 vUv;uniform sampler2D uTex;"+
       "void main(){gl_FragColor=texture2D(uTex,vUv);}";
@@ -78,7 +81,7 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     void setSurfaceReady(Consumer<Surface> r){ready=r;}
     void setFpsListener(Consumer<Integer> l){fpsL=l;}
     public void onFrameAvailable(SurfaceTexture s){frame=true;requestRender();}
-    int shader(int type,String src){int s=GLES20.glCreateShader(type);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);return s;}
+    int shader(int type,String src){int s=GLES20.glCreateShader(type);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);int[] ok=new int[1];GLES20.glGetShaderiv(s,GLES20.GL_COMPILE_STATUS,ok,0);if(ok[0]==0)android.util.Log.e("aigfx","shader: "+GLES20.glGetShaderInfoLog(s));return s;}
     public void onSurfaceCreated(GL10 gl,EGLConfig cfg){
         int[] t=new int[1];GLES20.glGenTextures(1,t,0);tex=t[0];
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,tex);
@@ -91,8 +94,9 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     int makeProg(String vs,String fs){int pr=GLES20.glCreateProgram();
         GLES20.glAttachShader(pr,shader(GLES20.GL_VERTEX_SHADER,vs));
         GLES20.glAttachShader(pr,shader(GLES20.GL_FRAGMENT_SHADER,fs));
-        GLES20.glLinkProgram(pr);return pr;}
+        GLES20.glLinkProgram(pr);int[] ok=new int[1];GLES20.glGetProgramiv(pr,GLES20.GL_LINK_STATUS,ok,0);if(ok[0]==0)android.util.Log.e("aigfx","link: "+GLES20.glGetProgramInfoLog(pr));return pr;}
     void makeFbos(){ if(w<=0||h<=0)return;
+        if(fbo[0]!=0){GLES20.glDeleteFramebuffers(3,fbo,0);GLES20.glDeleteTextures(3,fboTex,0);}
         GLES20.glGenFramebuffers(3,fbo,0); GLES20.glGenTextures(3,fboTex,0);
         for(int i=0;i<3;i++){GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,fboTex[i]);
           GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
@@ -103,9 +107,10 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
           GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,fbo[i]);
           GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER,GLES20.GL_COLOR_ATTACHMENT0,GLES20.GL_TEXTURE_2D,fboTex[i],0);}
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,0); hasPrev=false; }
-    FloatBuffer quad(){float[] verts={-1,-1,0,0, 1,-1,1,0, -1,1,0,1, 1,1,1,1};
-        FloatBuffer buf=ByteBuffer.allocateDirect(verts.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-        buf.put(verts).position(0);return buf;}
+    FloatBuffer quadBuf;
+    FloatBuffer quad(){if(quadBuf==null){float[] verts={-1,-1,0,0, 1,-1,1,0, -1,1,0,1, 1,1,1,1};
+        quadBuf=ByteBuffer.allocateDirect(verts.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        quadBuf.put(verts);}quadBuf.position(0);return quadBuf;}
     void bindQuad(int pr,FloatBuffer buf){
         int aPos=GLES20.glGetAttribLocation(pr,"aPos"),aUv=GLES20.glGetAttribLocation(pr,"aUv");
         GLES20.glEnableVertexAttribArray(aPos);GLES20.glEnableVertexAttribArray(aUv);
