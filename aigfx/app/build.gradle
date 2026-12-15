@@ -1,6 +1,28 @@
 apply plugin: 'com.android.application'
-android{namespace 'com.iu20062007.aigfx';compileSdk 34
- defaultConfig{applicationId 'com.iu20062007.aigfx';minSdk 26;targetSdk 34;versionCode 3;versionName '3.0'}
- buildTypes{release{minifyEnabled false}}
- compileOptions{sourceCompatibility JavaVersion.VERSION_17;targetCompatibility JavaVersion.VERSION_17}}
-dependencies{}
+
+android {
+    namespace 'com.iu20062007.aigfx'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.iu20062007.aigfx'
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName '3.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+}
