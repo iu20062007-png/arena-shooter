@@ -125,8 +125,10 @@ public class CaptureService extends Service {
         starting = true;
         instance = this;
         try {
-            startForeground(1, buildNotification(), Build.VERSION.SDK_INT >= 29
-                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0);
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else
+                startForeground(1, buildNotification());
         } catch (Throwable t) {
             fail("تعذّر بدء الخدمة: " + t.getMessage());
             return START_NOT_STICKY;
@@ -160,6 +162,12 @@ public class CaptureService extends Service {
             .build();
     }
 
+
+    private Rect displayBounds() {
+        if (Build.VERSION.SDK_INT >= 30) return wm.getMaximumWindowMetrics().getBounds();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new Rect(0, 0, dm.widthPixels, dm.heightPixels);
+    }
     private static int even(int v) { return Math.max(2, v & ~1); }
     private SharedPreferences prefs() { return getSharedPreferences("aigfx", MODE_PRIVATE); }
     private int prefInt(SharedPreferences sp, String k, int def) {
@@ -185,7 +193,7 @@ public class CaptureService extends Service {
         projection.registerCallback(projectionCb, main);
 
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        Rect b = wm.getMaximumWindowMetrics().getBounds();
+        Rect b = displayBounds();
         contentW = Math.max(b.width(), b.height());
         contentH = Math.min(b.width(), b.height());
         dpi = getResources().getDisplayMetrics().densityDpi;
@@ -369,7 +377,7 @@ public class CaptureService extends Service {
         bubble.setTextColor(0xFFF4F6FF);
         int size = (int) dp(56);
         SharedPreferences sp = prefs();
-        Rect b = wm.getMaximumWindowMetrics().getBounds();
+        Rect b = displayBounds();
         int x = clamp(prefInt(sp, "bubbleX", (int) dp(16)), 0, Math.max(0, b.width() - size));
         int y = clamp(prefInt(sp, "bubbleY", (int) dp(120)), 0, Math.max(0, b.height() - size));
         bubbleParams = new WindowManager.LayoutParams(size, size,
@@ -419,7 +427,7 @@ public class CaptureService extends Service {
                         main.removeCallbacks(longPress);
                     }
                     if (dragged) {
-                        Rect b = wm.getMaximumWindowMetrics().getBounds();
+                        Rect b = displayBounds();
                         bubbleParams.x = clamp(startX + (int) dx, 0, Math.max(0, b.width() - bubbleParams.width));
                         bubbleParams.y = clamp(startY + (int) dy, 0, Math.max(0, b.height() - bubbleParams.height));
                         try { wm.updateViewLayout(bubble, bubbleParams); } catch (Throwable ignored) { }
@@ -552,7 +560,7 @@ public class CaptureService extends Service {
         panelScroll = new ScrollView(this);
         panelScroll.addView(panel);
         panelScroll.setVisibility(View.GONE);
-        int pw = Math.min((int) dp(330), wm.getMaximumWindowMetrics().getBounds().width() - (int) dp(24));
+        int pw = Math.min((int) dp(330), displayBounds().width() - (int) dp(24));
         panelParams = new WindowManager.LayoutParams(pw, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -582,7 +590,7 @@ public class CaptureService extends Service {
     private void showPanel(boolean show) {
         if (panelScroll == null) return;
         if (show) {
-            Rect b = wm.getMaximumWindowMetrics().getBounds();
+            Rect b = displayBounds();
             int pw = panelParams.width;
             int x = bubbleParams != null ? bubbleParams.x : (int) dp(16);
             int y = bubbleParams != null ? bubbleParams.y + bubbleParams.height + (int) dp(8) : (int) dp(120);
