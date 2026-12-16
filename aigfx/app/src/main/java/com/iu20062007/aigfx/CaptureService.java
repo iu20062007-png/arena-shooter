@@ -14,7 +14,7 @@ import android.graphics.Color;
 public class CaptureService extends Service {
     // volatile: surface-ready arrives on the GL thread, teardown on the main thread
     volatile MediaProjection proj; volatile VirtualDisplay vd; WindowManager wm; volatile EnhanceView view;
-    Button bubble; volatile boolean vdFailed; boolean staleToastShown; float dens=2f; SeekBar wetBar; LinearLayout panel; Button[] qBtns;
+    Button bubble; TextView panelStatus; volatile boolean vdFailed; volatile android.view.Surface boundSurface; boolean staleToastShown,staleRebindTried; long lastStaleRebindMs; /*round56*/ /*round40*/ float dens=2f; SeekBar wetBar; LinearLayout panel; Button[] qBtns;
     Switch compareSw,charSw,buildSw,plantSw; volatile boolean compareOff;
     WindowManager.LayoutParams viewParams,bubbleParams,panelParams; ScrollView panelScroll;
     // capW/capH = capture-content size (single-app task may resize it);
@@ -59,15 +59,15 @@ public class CaptureService extends Service {
     // NOT merely captured: capture frames can arrive while drawing fails
     // (shader/program error), and raising overlay alpha then would put a
     // black translucent sheet over the game while the watchdog passed.
-    volatile boolean destroyed,stopping,drawnFrame; volatile float overlayAlpha=0.79f; volatile int lastCapW,lastCapH,lastCapDpi; int watchdogTries,overlayFalseCount,detachedCount,resizeFailCount; volatile int lastFpsVal=-1; volatile long lastFpsPostMs; long lastStaleToastMs;
+    volatile boolean destroyed,stopping,drawnFrame; volatile float overlayAlpha=0.79f; volatile int lastCapW,lastCapH,lastCapDpi; int watchdogTries,overlayFalseCount,detachedCount,resizeFailCount,alphaFailCount,panelFailCount,geoFailCount; /*round52 window-layout failures were silent/unbounded*/ long alphaCapToastMs; Button showBtn; volatile int lastFpsVal=-1; volatile long lastFpsPostMs; long lastStaleToastMs;
     // Probe-driven fail-open (main thread): blackCapture = sustained
     // near-black frames (secure/DRM content: enhancement would be a
     // dark sheet over a working game); misaligned = single-app
     // content bounds offset from centred letterbox (split-screen /
     // floating window: fullscreen overlay cannot align, so hide it
     // rather than paint enhancement over the wrong rectangle).
-    volatile boolean blackCapture,misaligned; boolean blackToastShown,misalignToastShown;
-    int blackCount,misalignCount,alignCount;
+    volatile boolean blackCapture,misaligned,geometryMisaligned; int geoOverrideW,geoOverrideH,failToken,failStopToken,probeGen,failRescues; volatile long failRescueMs; /*round51*/ /*round49*/ /*round45*/ /*round38*/ boolean blackToastShown,misalignToastShown;
+    boolean manualHidden; /*round55 manual dead-probe hide labelled game-blocks-capture*/ int blackCount,misalignCount,alignCount,blackRecover; int fullBoundsCount; /*round54*/ long blackSinceMs;
     // Whole-screen capture includes our own bubble/panel (they are not
     // FLAG_SECURE, by design, or they would record as black boxes).
     // Closing the panel or dragging the bubble on a static scene left
@@ -77,41 +77,46 @@ public class CaptureService extends Service {
     // NEW capture frame is drawn (lastFrameMs advances); single-app
     // capture never contains our windows, so contentState!=0 skips it.
     // Main thread only, like every overlayWant() caller.
-    volatile boolean suppressGhost; long ghostFrameMs,ghostDeadlineMs; int ghostTries; boolean ghostFromPanel;
-    boolean uiMovedWhileHidden; boolean probeFreshNeeded; long probeFreshDeadlineMs; long sessionStartMs;
+    int uiDragCount; long uiDragSinceMs; boolean bubbleDragCounted; boolean panelDragCounted; /*round48 expiry cross-decrement*/ int surfaceExtends; /*round44*/ long panelExemptSinceMs; /*round43*/ /*round42 drag alpha0 undone by FPS/stale restore*/ volatile boolean suppressGhost; long ghostFrameMs,ghostDeadlineMs,ghostSinceMs; /*round51*/ int ghostTries; boolean ghostFromPanel;
+    boolean uiMovedWhileHidden; long bubbleDownMs; volatile boolean probeFreshNeeded; long lastForceRebindMs; volatile long probeFreshDeadlineMs; long sessionStartMs; long previewUntilMs; volatile boolean currentSurfaceDrawn; volatile long surfaceReadyMs; long visibleSinceMs; volatile boolean surfaceRecoveryTried; /*round35 cross-thread stale reads delayed alpha/recovery*/
     // Compare/thermal hidden stops probes (heat), so black/misalign state can go stale while hidden: on recovery hold alpha until a fresh probe (deadline fallback for a static scene), counters primed so one dark/misaligned sample trips immediately.
-    void needFreshProbe(){ if(!drawnFrame)return; probeFreshNeeded=true; probeFreshDeadlineMs=System.currentTimeMillis()+1800; if(!blackCapture)blackCount=Math.max(blackCount,1); if(!misaligned)misalignCount=Math.max(misalignCount,2); }
-    boolean strengthOff(){ return view!=null&&view.strength<=0.01f; } // strength 0 left a lagged exact-copy sheet at alpha ~0.75: 75%-weight double edge + full-res heat for zero enhancement; hide like compare
-    void reconcileRenderHidden(){ if(view!=null){view.renderHidden=blackCapture||misaligned||compareOff||strengthOff()||view.thermalFactor<=0f||overlayAlpha<=0.01f; /*alpha cap ~0: invisible enhancement, passes pure heat*/ view.probeWhileHidden=blackCapture||misaligned;} }
-    volatile long hiddenSinceMs; boolean hiddenToastShown; long lastThermalToastMs;
+    void grantPreview(long ms){ previewUntilMs=Math.max(previewUntilMs,System.currentTimeMillis()+ms); /*round41 grant raised ghost not-before, discarded legit post-move frame to 700ms/3s deadline*/ /*round38 grant lowered not-before, in-flight ghost frame ended suppression*/ } /*interaction grants preview visibility only; lastFrameMs stays real capture time so dead capture cannot be disguised by slider drags*/
+    void resetRecoveryClocks(){ long now=System.currentTimeMillis(); lastWatchdogMs=now; /*round44 re-arm without stamp: gap misread as sleep, toast/stop +45s*/ surfaceReadyMs=now; surfaceRecoveryTried=false; watchdogTries=0; if(!drawnFrame&&!destroyed&&!stopping){mainH.removeCallbacks(watchdog);mainH.postDelayed(watchdog,45000);} } /*round38 deliberate-pause recovery reset tries but watchdog fired within 6s, toast in game*/ /*round32 recovery toggles reset visibleSinceMs, alpha escalation starved at 0.10 = nothing changed*/ /*round25 deliberate-pause exit kept old tries: next watchdog tick stopped session instead of fresh first-frame window*/ /*round20 deliberate-pause recovery kept stale surface/heartbeat clocks: first stale tick after >45s pause stopped healthy session*/
+    void needFreshProbe(){ boolean alreadyFresh=probeFreshNeeded&&System.currentTimeMillis()<probeFreshDeadlineMs; if(!alreadyFresh)resetRecoveryClocks(); if(!alreadyFresh){probeGen++;if(view!=null)view.probeGen=probeGen;} /*round45 queued stale probe report cleared fresh state*/ if(drawnFrame)adoptContentSize(); if(alreadyFresh){probeGen++;if(view!=null){view.probeGen=probeGen;view.discardProbe=true;view.forceProbe=true;} probeFreshDeadlineMs=System.currentTimeMillis()+1800; final long pfDl2=probeFreshDeadlineMs; mainH.postDelayed(()->{if(!destroyed&&!stopping&&probeFreshNeeded&&probeFreshDeadlineMs==pfDl2){probeFreshNeeded=false;if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWantNow());}},1850); if(!blackCapture)blackCount=Math.max(blackCount,1); if(!misaligned)misalignCount=Math.max(misalignCount,2); if(view!=null)view.poke();return;} /*round48 coalesced call accepted probe rendered before second transition: black/offset sheet 1.5-2.25s*/ probeFreshNeeded=true; probeFreshDeadlineMs=System.currentTimeMillis()+1800; if(view!=null){view.discardProbe=true;view.forceProbe=true;view.poke();} /*round45 hidden first frame never started probe*/ /*round44 stale pending probe cleared fresh flag + restored alpha unprobed*/ /*round43 recovery blanked alpha 0.75-0.9s waiting normal probe cadence; flag before poke so probe report cannot clear a not-yet-set flag*/ final long pfDl=probeFreshDeadlineMs; mainH.postDelayed(()->{if(!destroyed&&!stopping&&probeFreshNeeded&&probeFreshDeadlineMs==pfDl){probeFreshNeeded=false;if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWantNow());}},1850); /*round29 deadline restore waited up to 5s hidden cadence tick*/ if(!blackCapture)blackCount=Math.max(blackCount,1); if(!misaligned)misalignCount=Math.max(misalignCount,2); }
+    boolean strengthOff(){ return view!=null&&view.strength<=0.08f; } /*round55 strength 5-8pct: ~0.1-4/255 at full 131 fetches/px + lagged sheet*/ /*round51 strength 2-4pct displayed lagged exact-copy sheet, shader bypass already at 0.04*/ // strength 0 left a lagged exact-copy sheet at alpha ~0.75: 75%-weight double edge + full-res heat for zero enhancement; hide like compare
+    void reconcileRenderHidden(){ if(view!=null){boolean wasHidden=view.renderHidden; view.renderHidden=vdFailed||blackCapture||misaligned||compareOff||strengthOff()||view.thermalFactor<=0f||overlayAlpha<=0.02f||contentState==2; /*round17 hidden content still ran full passes if frames flowed*/ /*alpha cap ~0: invisible enhancement, passes pure heat*/ view.probeWhileHidden=(blackCapture||misaligned)&&!view.probeFailed /*round56 dead probe burned full passes 1.33Hz alpha0 forever*/&&contentState!=2 /*round51 hidden single-app probe results discarded, pure heat over other apps*/&&!compareOff&&!strengthOff()&&view.thermalFactor>0f&&overlayAlpha>0.02f&&!vdFailed; /*probes during deliberate pause burned full passes; recovery needFreshProbe re-enables*/ if(wasHidden&&!view.renderHidden)view.poke(); /*round26 black/misalign/geometry/vdFailed recovery raised alpha over transparent surface, static scene invisible until movement*/} }
+    volatile long hiddenSinceMs; boolean hiddenToastShown; long lastThermalToastMs; long lastStaleTickMs,lastWatchdogMs; int staleTickCount; boolean screenOffSeen; /*round28*/
     float overlayWant(){ if(probeFreshNeeded&&System.currentTimeMillis()>=probeFreshDeadlineMs)probeFreshNeeded=false; // expiry was staleCheck-only (5s cadence while hidden): returning to a static scene kept enhancement off up to ~5s after the deadline
-        return compareOff||strengthOff()||blackCapture||misaligned||probeFreshNeeded
-        ||suppressGhost||contentState==2
+        return vdFailed||compareOff||strengthOff()||blackCapture||misaligned||(probeFreshNeeded&&drawnFrame) /*round49 probe cannot run pre-first-frame: alpha0 reopened HyperOS surface deferral*/
+        ||suppressGhost||(uiDragCount>0&&drawnFrame&&!singleAppProven)||contentState==2 /*round42*/
         ||(view!=null&&view.thermalFactor<=0f)?0f:overlayAlpha; }
+    float overlayWantNow(){ if(drawnFrame&&view!=null&&System.currentTimeMillis()>previewUntilMs
+        &&System.currentTimeMillis()-view.lastFrameMs>((contentState==1&&singleAppProven)?180000:60000))return 0f; /*round40 align stale cap*/ /*round27 fullscreen single-app never proven, static pause menu stale-hid at 60s exact nothing-changed*/ /*non-interaction restores flashed frozen sheet up to ~1s on stale static scene*/
+        return overlayWant(); }
     final Runnable ghostCheck=new Runnable(){public void run(){
         if(destroyed||stopping||view==null){suppressGhost=false;return;}
-        if(view.lastFrameMs>ghostFrameMs||System.currentTimeMillis()>=ghostDeadlineMs){ suppressGhost=false;
-            if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant()); }
-        else if(++ghostTries<30) mainH.postDelayed(this,120);
+        if((view.lastFrameMs>ghostFrameMs&&System.currentTimeMillis()-ghostSinceMs>=400 /*round51 in-flight pre-move frame drawn >100ms later ended suppression, ghost stayed static*/) ||System.currentTimeMillis()>=ghostDeadlineMs){ suppressGhost=false;
+            if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWantNow()); }
+        else if(++ghostTries<90) mainH.postDelayed(this,34);
         else { suppressGhost=false; // static scene ~3s: stable order wins, enhancement must not stay off forever after panel close
-            if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant()); }
+            if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWantNow()); }
     }};
     void suppressGhostAfterUiMove(boolean fromPanel){
-        if(singleAppProven||view==null||!drawnFrame) return;
-        if(compareOff||blackCapture||misaligned||strengthOff()||contentState==2||(view!=null&&view.thermalFactor<=0f)){uiMovedWhileHidden=true;return;} /*probeFresh excluded: recovery paths call needFreshProbe first, deferring on it would loop forever*/ // any hidden reason (compare/black/thermal/strength/probe/content): recovery must suppress then, else captured bubble ghost at old spot; deadline expiring while still hidden left ghost on thermal/strength recovery
-        suppressGhost=true; ghostFromPanel=fromPanel;
-        ghostFrameMs=view.lastFrameMs; ghostTries=0;
+        if(singleAppProven||view==null) return; if(!drawnFrame){uiMovedWhileHidden=true;return;} /*round38 UI move while loading left ghost on first static frame*/
+        if(compareOff||blackCapture||misaligned||strengthOff()||contentState==2||overlayAlpha<=0.02f||(view!=null&&view.thermalFactor<=0f)){uiMovedWhileHidden=true;return;} /*probeFresh excluded: recovery paths call needFreshProbe first, deferring on it would loop forever*/ // any hidden reason (compare/black/thermal/strength/probe/content): recovery must suppress then, else captured bubble ghost at old spot; deadline expiring while still hidden left ghost on thermal/strength recovery
+        suppressGhost=true; ghostFromPanel=fromPanel; ghostSinceMs=System.currentTimeMillis(); /*round51*/
+        ghostFrameMs=Math.max(view.lastFrameMs,System.currentTimeMillis()+100); ghostTries=0; /*round38 in-flight pre-move frame ended suppression, ghost stayed*/
         // Fullscreen single-app is never "proven" (content==display), yet
         // its capture never contains our windows: a long blank on a static
         // pause menu read as enhancement vanishing. Whole-screen panel
         // removal produces a compositor frame well within 700ms; if none
         // arrives it was single-app static and there is no ghost.
-        ghostDeadlineMs=System.currentTimeMillis()+(contentState==1?700:3000);
+        ghostDeadlineMs=System.currentTimeMillis()+(contentState==1?700:3000); /*300ms: whole-screen visible (unproven, same state as fullscreen single-app) ghost returned before compositor frame; 700 still short on static pause*/
         setOverlayAlpha(0f);
         mainH.removeCallbacks(ghostCheck);
-        mainH.postDelayed(ghostCheck,120); }
+        mainH.postDelayed(ghostCheck,34); }
     void onProbe(float[] s){ // main thread, ~1/s from EnhanceView
-        if(destroyed||stopping||s==null||s.length<7)return;
+        if(destroyed||stopping||s==null||s.length<7)return; if(contentState==2)return; /*round50 hidden probe rendered stale pre-hide frame, consumed fresh-probe + cleared black state; quick return restored alpha unprobed (black/offset sheet). Flag/deadline + return cadence probe decide*/ if(s.length>=9&&(int)s[8]!=probeGen)return; /*round45*/
         boolean wasProbeFresh=probeFreshNeeded; probeFreshNeeded=false;
         float mean=s[0],bright=s[1]; float dark=s.length>=8?s[7]:0f;
         boolean panelOpen=panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE;
@@ -119,46 +124,50 @@ public class CaptureService extends Service {
         // bubble bright fraction alone defeated mean/bright trip, panel
         // defeated recovery. Near-black fraction trips (bubble <1% of
         // samples); while panel open in unproven mode, hold black state.
-        if(panelOpen&&!singleAppProven){ /*hold*/ }
-        else if(dark>=0.985f){ /*secure/DRM is ~exactly 0; 98.5% near-black is black even with bubble*/
-            ++blackCount;
-            if(blackCount>=2&&!blackCapture){ blackCapture=true; // fail open fast: do not dim a working game ~3s first
+        float uiFrac=0f; if(panelOpen&&!singleAppProven&&dispW>0&&dispH>0&&panelParams!=null){int ph=panelScroll.getHeight()>0?panelScroll.getHeight():panelMaxH;uiFrac=Math.min(0.3f, /*round56 unproven includes fullscreen single-app panel NOT captured: 0.8 cap black threshold 35pct dark, rainy street tripped alpha0 diagnosing; 0.3 keeps >=69pct near-black*/(float)panelParams.width*ph/((float)dispW*dispH)+(float)bubbleSize*bubbleSize/((float)dispW*dispH));} /*round55 panel in whole-screen capture: dark could never reach 98.5pct, black sheet + status working while diagnosing*/
+        if(dark>=0.985f*(1f-uiFrac)&&contentState!=2){ /*hidden black stale: return fresh-probes*/ /*panel bright area >1.5% samples, so trip is safe even panel-open; holding it left black sheet indefinitely in fullscreen single-app*/ /*secure/DRM is ~exactly 0; 98.5% near-black is black even with bubble*/
+            ++blackCount;blackRecover=0;misalignCount=0;alignCount=0;
+            if(blackCount>=2&&!blackCapture){ blackCapture=true; blackSinceMs=System.currentTimeMillis(); // fail open fast: do not dim a working game ~3s first
                 reconcileRenderHidden(); setOverlayAlpha(0f); }
-            if(blackCount>=3&&blackCapture){
+            if(blackCount>=25&&blackCapture) /*round39 long black loading false toast*/{ /*12 probes ~9s: black loading/cutscene must not toast*/
                 if(!blackToastShown&&!compareOff){blackToastShown=true;
                     try{Toast.makeText(this,"اللعبة تمنع الالتقاط (صورة سوداء) — التحسين مخفي حتى ترجع الصورة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}} } }
-        else { if(dark<0.94f&&(mean>0.006f||bright>0.008f)){ blackCount=0;
-            if(blackCapture){blackCapture=false;blackToastShown=false;reconcileRenderHidden();
+        else if(panelOpen&&!singleAppProven&&blackCapture){ /*hold recovery: whole-screen panel brightness could fake recovery*/ }
+        else { blackCount=0;
+            // recovery: bright scene at once, or 2 consecutive probes below
+            // trip line (94-98.5% near-black dark area was stuck forever)
+            if(blackCapture&&((dark<0.5f&&mean>0.02f)||(System.currentTimeMillis()-blackSinceMs>3000&&((dark<0.94f&&(mean>0.006f||bright>0.008f))||++blackRecover>=3)))) /*round40 black loading blanked first ~3.2s in-game; strong-bright bypasses dwell*/{ /*min 3s dwell + 3-probe recovery: dark rainy scene at threshold toggled alpha every ~1.5s*/
+                blackRecover=0;blackCapture=false;manualHidden=false;blackToastShown=false;misalignCount=Math.max(misalignCount,2); /*round41 black->split offset sheet ~1.5s*/ resetRecoveryClocks();grantPreview(30000);reconcileRenderHidden(); /*round50 static-frame recovery flashed alpha one stale tick then re-hid (geometry recovery already granted)*/
                 if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}
-                else if(drawnFrame)setOverlayAlpha(overlayWant());} }
-            else blackCount=0; } // dead zone: probes must be consecutive
+                else if(drawnFrame)setOverlayAlpha(overlayWant());}
+            else if(!blackCapture)blackRecover=0; }
         // misalignment only meaningful for single-app content whose
         // aspect differs from the display; whole-screen fills by def.
         if(wasProbeFresh&&drawnFrame&&contentState!=2&&!compareOff)setOverlayAlpha(overlayWant());
         if(!singleAppProven||contentState!=1||contentW<=0||contentH<=0||dispW<=0||dispH<=0)return;
         float ca=(float)contentW/contentH,da=(float)dispW/dispH;
         if(Math.abs(ca-da)/da<0.02f){ misalignCount=0;alignCount=0;
-            if(misaligned){misaligned=false;misalignToastShown=false;reconcileRenderHidden();
-                if(drawnFrame)setOverlayAlpha(overlayWant());} return; }
+            if(misaligned&&!geometryMisaligned){misaligned=false;misalignToastShown=false;resetRecoveryClocks();grantPreview(30000);reconcileRenderHidden(); /*round50*/
+                if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else if(drawnFrame)setOverlayAlpha(overlayWant());} return; }
         if(blackCapture)return; // single-app capture excludes our panel: bounds do not lie while it is open (whole-screen never reaches here)
         float l=s[2],b=s[3],r=s[4],t=s[5],outside=s[6];
         float area=Math.max(0.01f,(r-l)*(t-b));
         // trust bounds only with near-black bars + a lit interior:
         // a merely dark scene must never read as misalignment
-        if(outside>0.005f||mean/area<0.03f||area>0.92f){misalignCount=0;alignCount=0;return;}
-        float expW=Math.min(1f,ca/da),expH=Math.min(1f,da/ca);
+        if(outside>0.005f||mean/area<0.03f||area>0.92f){misalignCount=0;alignCount=0; if(!(area>0.92f&&l<=0.02f&&r>=0.98f&&b<=0.02f&&t>=0.98f))fullBoundsCount=0; /*round55 stale count cleared misalignment on one later probe, not 2 consecutive*/ if(area>0.92f&&l<=0.02f&&r>=0.98f&&b<=0.02f&&t>=0.98f&&(misaligned||geometryMisaligned)&&++fullBoundsCount>=2){fullBoundsCount=0;misaligned=false;geometryMisaligned=false;misalignToastShown=false;geoOverrideW=contentW;geoOverrideH=contentH;resetRecoveryClocks();grantPreview(30000);reconcileRenderHidden();if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else if(drawnFrame)setOverlayAlpha(overlayWant());} /*round54 lost resize callback: fullscreen bounds never cleared sticky misalign alpha0*/ else if(area<=0.92f)fullBoundsCount=0; return;}
+        float expW=Math.min(1f,ca/da),expH=Math.min(1f,da/ca); if(area<0.35f*expW*expH){misalignCount=0;alignCount=0;return;} /*round41 loading logo/pause rect false-tripped primed misalign, alpha0+toast in fullscreen game*/
         float expL=(1f-expW)/2f,expB=(1f-expH)/2f;
         float diff=Math.max(Math.max(Math.abs(l-expL),Math.abs(b-expB)),
             Math.max(Math.abs(r-expL-expW),Math.abs(t-expB-expH)));
         if(diff>0.06f){ alignCount=0;
-            if(++misalignCount>=3&&!misaligned){ misaligned=true;
+            if(geoOverrideW!=0){misalignCount=0;}else if(++misalignCount>=3&&!misaligned){ misaligned=true; /*round39 manual geometry recovery re-tripped by probe*/
                 reconcileRenderHidden(); setOverlayAlpha(0f);
                 if(!misalignToastShown){misalignToastShown=true;
                     try{Toast.makeText(this,"الشاشة منقسمة/نافذة عائمة — التحسين مخفي حتى ترجع اللعبة ملء الشاشة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}} } }
         else if(diff<=0.03f){ misalignCount=0;
-            if(misaligned&&++alignCount>=2){misaligned=false;
-                misalignToastShown=false;alignCount=0;reconcileRenderHidden();
-                if(drawnFrame)setOverlayAlpha(overlayWant());} }
+            if(misaligned&&!geometryMisaligned&&++alignCount>=2){misaligned=false;
+                misalignToastShown=false;alignCount=0;resetRecoveryClocks();grantPreview(30000);reconcileRenderHidden(); /*round50*/
+                if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else if(drawnFrame)setOverlayAlpha(overlayWant());} }
         else {misalignCount=0;alignCount=0;} }
     // vdCreating/pendingSurface are generation-tagged and only touched
     // under synchronized(this): a create still in flight for the previous
@@ -214,17 +223,22 @@ public class CaptureService extends Service {
     // Main thread only. FPS label fades with the overlay: a frozen
     // "AI 60 FPS" left over another app is as misleading as the frame.
     void setOverlayAlpha(float a){
+        if(!Float.isFinite(a))return; /*round52 NaN alpha diff-check always false, stuck low forever*/
         if(wm==null) return;
+        if(vdFailed||stopping)a=0f; /*round23 pre-drawn floor re-raised 0.10 over fail-open*/
+        if(drawnFrame&&!currentSurfaceDrawn)a=Math.min(a,(view!=null&&view.eglAlphaOk&&surfaceReadyMs>0&&System.currentTimeMillis()-surfaceReadyMs>8000)?0.35f:0.10f); /*round25 recreated surface hard 0.10 forever if composition deferred at 0.10; bounded 0.35 pulse after 8s only with EGL alpha proven*/
+        if(!currentSurfaceDrawn&&!drawnFrame&&!stopping&&!vdFailed){float capA=(view!=null&&view.eglAlphaOk)?overlayAlpha:(sessionStartMs>0)?(System.currentTimeMillis()-Math.max(sessionStartMs,visibleSinceMs)>8000? /*round28 escalation from game-visible, not consent*/(view!=null&&view.cachedSurface==null?overlayAlpha:Math.min(0.35f,overlayAlpha)):System.currentTimeMillis()-Math.max(sessionStartMs,visibleSinceMs)>4000?Math.min(0.35f,overlayAlpha):Math.min(0.10f,overlayAlpha)):Math.min(0.10f,overlayAlpha) /*round25 bound surface + unproven EGL alpha was permanent 0.10 cap; bounded pulse, full only with no surface (no dark-sheet risk)*/; /*round21 alpha 0.10 circular gate: HyperOS deferring surface at 0.10 meant EGL proof never arrived; escalate only with no surface drawn, no dark-sheet risk*/ float wantA=overlayWant(); a=(a<=0f)?0f:(wantA>0f?Math.max(Math.min(a,capA),Math.min(wantA,capA)):Math.min(a,capA)); /*round27 screen-off setOverlayAlpha(0) re-raised to full pre-first-frame*/} /*round20 EGL alpha-0 fallback clear is opaque black: full-alpha floor was a dark sheet until first frame; cap 0.10 until alpha config proven, stale tick raises after*/
         // Commit params.alpha only on a successful update: mutating it
         // before a throwing updateViewLayout made the diff check above
         // believe the target was reached, so a transient failure left
         // the overlay stuck invisible (or stuck frozen-visible) forever
         // with no retry from staleCheck/fps callbacks.
-        if(view!=null&&viewParams!=null&&Math.abs(viewParams.alpha-a)>0.01f){
+        if(view!=null&&viewParams!=null&&Math.abs(viewParams.alpha-a)>0.001f /*1% residual sheet / effect loss*/){
             float old=viewParams.alpha; viewParams.alpha=a;
-            try{wm.updateViewLayout(view,viewParams); overlayUp=a>0.01f;}
-            catch(Throwable e){viewParams.alpha=old;} }
-        else if(view!=null&&viewParams!=null) overlayUp=viewParams.alpha>0.01f;
+            try{wm.updateViewLayout(view,viewParams); overlayUp=a>0.01f; alphaFailCount=0;}
+            catch(Throwable e){viewParams.alpha=old; android.util.Log.e("aigfx","overlay alpha update failed",e);
+              if(++alphaFailCount>=10&&!stopping){alphaFailCount=0; final int gen=sessionGen; /*round26 sync stop inside setOverlayAlpha nulled view/showBtn, callers then NPE-crashed; deferred gen-tagged stop*/ mainH.post(()->{if(gen==sessionGen&&!stopping&&!destroyed){try{Toast.makeText(this,"ما كدر يظهر التحسين، وقّفته — شغّله مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession();}}); } } }
+        else if(view!=null&&viewParams!=null){overlayUp=viewParams.alpha>0.01f; alphaFailCount=0;} /*round25 failures separated by no-op calls accumulated toward stop*/
 }
     // Panel show/hide owns window alpha too: a GONE panel window left at
     // alpha 0.98 must never count toward Android 12+ combined obscuring
@@ -247,6 +261,8 @@ public class CaptureService extends Service {
         int top=Math.round(28*dens),bottom=Math.round(24*dens);
         int max=Math.max(top,dispH-bottom-height);
         return Math.max(top,Math.min(max,y)); }
+    void geoFailToast(){ if(++geoFailCount==10||geoFailCount%60==0)try{Toast.makeText(this,"تغيّر حجم الشاشة وما كدر يضبط النوافذ — إذا الصورة ممدودة شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } /*round52 rotation layout failure retried silently forever, status claimed working*/
+    void clearPanelDragCount(){if(panelDragCounted){panelDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);}} /*round54*/
     void setPanelVisible(boolean show){
         if(panelScroll==null) return;
         if(show&&panelScroll.getVisibility()!=android.view.View.VISIBLE)panelScroll.scrollTo(0,0); // reopen at top: stop/close/title visible
@@ -301,7 +317,7 @@ public class CaptureService extends Service {
             if(show)panelParams.flags&=~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             else panelParams.flags|=WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             panelScroll.setVisibility(show?android.view.View.VISIBLE:android.view.View.GONE);
-            try{wm.updateViewLayout(panelScroll,panelParams);}
+            try{wm.updateViewLayout(panelScroll,panelParams);panelFailCount=0;}
             catch(Throwable e){panelParams.x=oldX;panelParams.y=oldY;panelParams.alpha=oldA;
                 panelParams.flags=oldFlags;
                 // Roll visibility back BOTH ways: a failed hide used to
@@ -311,7 +327,18 @@ public class CaptureService extends Service {
                 // still-visible panel the user can tap close on again
                 // is the consistent pre-toggle state.
                 panelScroll.setVisibility(wasVisible
-                    ?android.view.View.VISIBLE:android.view.View.GONE);} }
+                    ?android.view.View.VISIBLE:android.view.View.GONE);
+                if(++panelFailCount>=3){panelFailCount=0; /*round52 repeated panel layout failure = silent dead bubble tap forever*/
+                    if(show&&panelBuildTask!=null&&!stopping&&!destroyed){
+                        try{wm.removeView(panelScroll);}catch(Throwable ignored){}
+                        panelScroll=null;panelStatus=null;showBtn=null;panelParams=null;panel=null;wetBar=null;qBtns=null;
+                        if(panelDragCounted){panelDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);} /*round53 rebuild during panel drag leaked counter: alpha0 60s*/
+                        compareSw=null;charSw=null;buildSw=null;plantSw=null;flushSliderPersists();sliderReg.clear();
+                        panelBuilding=true;pendingPanelOpen=true;mainH.post(panelBuildTask);
+                        try{Toast.makeText(this,"نافذة الخيارات تعلّقت، دا أعيد بناءها",Toast.LENGTH_SHORT).show();}catch(Throwable ignored){}
+                        if(bubble!=null)bubble.setContentDescription("فتح خيارات تحسين الجرافك — ضغط طويل يوقف التحسين");
+                        return; /*round53 P0: fell through to panelScroll.getVisibility() NPE, bubble tap crashed app*/
+                    } else try{Toast.makeText(this,"نافذة الخيارات ما تستجيب — ضغط طويل على الفقاعة يوقف التحسين",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } } }
         else panelScroll.setVisibility(show?android.view.View.VISIBLE:android.view.View.GONE);
         // Whole-screen ghost: closing the panel must not leave its
         // captured copy painted over a static game; reopening clears
@@ -319,25 +346,34 @@ public class CaptureService extends Service {
         // preview alpha at once instead of waiting for staleCheck.
         boolean nowVisible=panelScroll.getVisibility()
             ==android.view.View.VISIBLE;
+        if(nowVisible&&showBtn!=null)showBtn.setVisibility((contentState==2||geometryMisaligned||misaligned||(view!=null&&view.probeFailed))?android.view.View.VISIBLE:android.view.View.GONE); /*round53 black+dead probe zombie*/ /*round38 panel open hid geometry recovery*/ /*round25 reopen inside game: recovery button lagged up to 5s stale cadence*/
         if(nowVisible&&suppressGhost&&ghostFromPanel){ suppressGhost=false;
             mainH.removeCallbacks(ghostCheck); }
-        if(nowVisible&&!wasVisible&&drawnFrame&&contentState!=2&&view!=null&&!suppressGhost){
+        if(nowVisible&&!wasVisible&&drawnFrame&&contentState!=2&&view!=null){ if(suppressGhost)grantPreview(30000); /*round26 ghost restore hit stale alpha0*/ else {
             // preview grant on the open TRANSITION only: staleCheck's
             // per-second reconcile re-calling setPanelVisible(open)
             // refreshed lastFrameMs every tick, so a dead capture's
             // frozen frame never hit the 30s panel-open stale cap
-            view.lastFrameMs=System.currentTimeMillis();
-            if(suppressGhost)ghostFrameMs=view.lastFrameMs;
-            setOverlayAlpha(overlayWant()); }
-        else if(wasVisible&&!nowVisible) suppressGhostAfterUiMove(true);
+            grantPreview(30000);
+            setOverlayAlpha(overlayWant()); } }
+        else if(wasVisible&&!nowVisible){ if(drawnFrame&&contentState!=2)grantPreview(30000); /*round26 close on static menu past stale cap vanished effect*/ suppressGhostAfterUiMove(true); }
         // Label from ACTUAL visibility: a failed show rolls back to GONE,
         // and labelling that "close" lies to TalkBack users.
         if(bubble!=null) bubble.setContentDescription(
             panelScroll.getVisibility()==android.view.View.VISIBLE
             ?"إغلاق خيارات تحسين الجرافك — ضغط طويل يوقف التحسين":"فتح خيارات تحسين الجرافك — ضغط طويل يوقف التحسين"); }
-    final Runnable staleCheck=new Runnable(){public void run(){ try{ staleBody(); }catch(Throwable e){android.util.Log.e("aigfx","staleCheck",e);} finally{ if(!destroyed&&!stopping)mainH.postDelayed(this,contentState==2?5000:1000); } }
+    final Runnable staleCheck=new Runnable(){public void run(){ try{ staleBody(); }catch(Throwable e){android.util.Log.e("aigfx","staleCheck",e);} finally{ if(!destroyed&&!stopping)mainH.postDelayed(this,(contentState==2&&drawnFrame)?2000:1000 /*round29 5s hidden cadence vs 2.5s frame-freshness: static return missed ~50pct, exact v16 symptom; 2s guarantees tick in window*/); } }
       void staleBody(){
         if(destroyed||stopping) return;
+        staleTickCount++;
+        {long nowTick=System.currentTimeMillis(); long tickGap=lastStaleTickMs>0?nowTick-lastStaleTickMs:0; lastStaleTickMs=nowTick;
+         boolean interactive=true; try{android.os.PowerManager pm=(android.os.PowerManager)getSystemService(POWER_SERVICE); if(pm!=null)interactive=pm.isInteractive();}catch(Throwable ignored){}
+         if(!interactive){screenOffSeen=true;setOverlayAlpha(0f); return;} /*round28 ticks during sleep defeated wake gap*/ /*round23 screen-off: no heartbeat/stale stops against pre-sleep clocks*/
+         if(tickGap>10000||screenOffSeen){screenOffSeen=false; /*round28 wake reset regardless tick gap*/ /*round23 wake: overdue tick killed healthy session before surface recreation raced it*/
+            if(hiddenSinceMs>0)hiddenSinceMs+=tickGap; if(visibleSinceMs>0)visibleSinceMs+=tickGap; /*round33 wake over-escalated alpha*/ sessionStartMs+=tickGap;
+            resetRecoveryClocks(); watchdogTries=0; grantPreview(15000); if(drawnFrame)visibleSinceMs=System.currentTimeMillis(); if(contentState==2&&hiddenSinceMs>0)hiddenSinceMs=System.currentTimeMillis(); /*round38 wake reset undrawn alpha escalation to 0.10 + hidden caps expired from screen-off time*/ /*round37 wake heartbeat stopped session before fresh frame chance*/
+            if(drawnFrame){setOverlayAlpha(0f);needFreshProbe(); grantPreview(60000);} /*round34 wake raised pre-sleep frozen sheet until probe deadline*/
+            if(view!=null)view.poke(); return; }}
         // Overlay permission revoked mid-session: Android removes our
         // windows, so no bubble escape hatch remains while capture keeps
         // running. Stop cleanly instead of zombifying.
@@ -348,6 +384,7 @@ public class CaptureService extends Service {
         // Windows removed by system (permission revoke+regrant race, OEM
         // suppression) leave fields non-null but nothing on screen: bubble
         // press-dead forever. Debounced like revoke count, then stop clean.
+        if(panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE&&!panelScroll.isAttachedToWindow()){ try{panelScroll.setVisibility(android.view.View.GONE);}catch(Throwable ignored){} if(panelParams!=null){panelParams.alpha=0f;panelParams.flags|=WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;} } /*round54 detached panel reconcile loop toast spam*/ // system-removed panel stayed logically open; next tap rebuilds
         if((bubble!=null&&!bubble.isAttachedToWindow())
                 ||(view!=null&&!view.isAttachedToWindow())){
             if(++detachedCount>=3){
@@ -358,21 +395,40 @@ public class CaptureService extends Service {
         // had no caller and the AI gate could never pass as shipped.
         // Only while frames are actually being drawn recently: a pre-first
         // -frame or paused-menu 0 would poison minFps for the session.
+        if(panelScroll==null&&panelDragCounted){panelDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);if(uiDragCount==0&&drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant());} /*round53 panel rebuilt mid-drag leaked counter*/
         reconcileRenderHidden();
-        if(contentState==2){ if(hiddenSinceMs==0)hiddenSinceMs=System.currentTimeMillis();
+        if(view!=null&&view.renderHidden){lastFpsVal=-1;if(bubble!=null&&!"AI".contentEquals(bubble.getText())&&!"AI\nحرارة".contentEquals(bubble.getText())&&!(contentState==2&&hiddenToastShown /*round40 working dot preserved while alpha0 hidden*/&&"AI\n؟".contentEquals(bubble.getText())))bubble.setText(view.thermalFactor<=0f?"AI\nحرارة":"AI");} /*round31 stuck-hidden badge erased next tick*/ /*frozen FPS while enhancement hidden read as working*/
+        if(view!=null&&!currentSurfaceDrawn)setOverlayAlpha(drawnFrame?overlayWant():Math.max(overlayWant(),Math.min(0.02f,overlayAlpha))) /*round27 deliberate-hide floor was 10pct sheet, comment said 2pct*/; /*round22 drawn session surface recreate: 0.10 floor defeated fail-open hidden/black/compare, frozen sheet over other apps*/ /*pre-first-frame alpha reconcile: any alpha drop before first draw (hidden single-app/compare/thermal) re-created v16 circular lock if HyperOS defers alpha-0 surface; 0.02 floor is transparent clear / 2% copy, under touch cap*/
+        adoptContentSize(); /*round48 lost shrink callback never re-ran geometry gate: same-aspect split permanent double edges; round27 lost resize alpha0*/
+        if(showBtn!=null)showBtn.setVisibility((contentState==2||geometryMisaligned||misaligned||(view!=null&&view.probeFailed))?android.view.View.VISIBLE:android.view.View.GONE); /*round53*/ /*round37 geometry misalign permanent zombie, manual recovery*/
+        if(panelStatus!=null&&panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE&&view!=null){
+            long frameAgeS=drawnFrame?Math.max(0,(System.currentTimeMillis()-view.lastFrameMs)/1000):0;
+            String why=vdFailed?"مخفي: انقطع الالتقاط":view.cachedSurface==null?"بانتظار سطح الصورة":vd==null?"بانتظار بدء الالتقاط":boundSurface==null||!boundSurface.isValid()?"بانتظار ربط الالتقاط"
+              :blackCapture?(manualHidden?"مخفي: أخفيته يدوياً — دوس الزر فوق حتى يرجع":!singleAppProven?"مخفي: صورة سوداء — سكّر اللوحة حتى يعيد الفحص":"مخفي: اللعبة تمنع الالتقاط") /*round25 black recovery held while panel open unproven, status gave no hint*/:misaligned?"مخفي: نافذة منقسمة/عائمة"
+              :compareOff?"مطفي: المقارنة شغالة":strengthOff()?"مطفي: القوة قريبة من صفر"
+              :view.thermalFactor<=0f?"مطفي مؤقتاً: حرارة عالية":overlayAlpha<=0.02f?"مخفي: الجهاز مخلي الشفافية صفر"
+              :contentState==2?"مخفي: اللعبة مو ظاهرة — إذا انت داخلها دوس «أنا داخل اللعبة» فوق": /*round30 v16 wording*/view.probeFailed?"شغال: فحص الصورة متعطل (الأسود/الانقسام ما ينكشف)"
+              :!drawnFrame?"بانتظار أول صورة من اللعبة ("+Math.max(0,(System.currentTimeMillis()-sessionStartMs)/1000)+"ث)"
+              :drawnFrame&&!currentSurfaceDrawn?"مخفي لحظة: إعادة إنشاء سطح الصورة":uiDragCount>0&&!singleAppProven?"مخفي لحظة: سحب الفقاعة/اللوحة":suppressGhost||probeFreshNeeded?"مخفي لحظة: فحص الصورة":frameAgeS>((contentState==1&&singleAppProven)?180:60)&&System.currentTimeMillis()>previewUntilMs?"مخفي: الصورة واقفة":frameAgeS>10?"شغال: معاينة آخر صورة (الصورة واقفة)":overlayUp?"شغال":"مخفي مؤقتاً";
+            {String st="الحالة: "+why+" • قوة "+Math.round(view.strength*100)+"% • حرارة "
+              +Math.round(view.thermalFactor*100)+"%"+(lastFpsVal>=0?" • "+lastFpsVal+" FPS":"")
+              +" • شفافية "+Math.round((viewParams!=null?viewParams.alpha:overlayAlpha)*100)+"% • دقة "+Math.round(view.captureScale*100)+"%"
+              +" • جودة "+(view.qualityTier>=2?"HQ":view.qualityTier==1?"MQ":"LQ")+(contentW>0&&dispW>0?" • محتوى "+contentW+"×"+contentH+"/"+dispW+"×"+dispH:"")+(singleAppProven?" • تطبيق واحد":"")+(drawnFrame?" • آخر صورة قبل "+Math.max(0,(System.currentTimeMillis()-view.lastFrameMs)/1000)+"ث":""); if(!st.contentEquals(panelStatus.getText()))panelStatus.setText(st);} /*alpha/capture/age explain nothing-changed; equality avoids 1Hz layout*/ }
+        if(contentState==2&&view!=null&&hiddenSinceMs>0&&view.lastFrameMs>hiddenSinceMs+100 /*round40 quick hide/show static return stuck hidden*/&&System.currentTimeMillis()-hiddenSinceMs>2000&&System.currentTimeMillis()-view.lastFrameMs<4000 /*round33 quick hide/show static return frame before hide+2s missed resurrection forever*/) /*round28 stray frame frozen sheet 180s*/ /*round19: pre-drawn stuck-hidden had no recovery; static return frame missed 2.5s freshness vs 5s tick ~50%*/{contentState=1;reconcileRenderHidden();hiddenSinceMs=0;hiddenToastShown=false;watchdogTries=0;visibleSinceMs=System.currentTimeMillis();needFreshProbe();grantPreview(60000);if(drawnFrame&&!currentSurfaceDrawn)forceRebind(); /*round21 static return sat alpha 0.10 for 15s*/ if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else setOverlayAlpha(overlayWant());} /*round18 P0 circular lock: renderHidden stops f>0 reports, so frameProven could never fire; fresh lastFrameMs (stamped hidden) sustained past hide+2s proves content flowing*/
+        if(contentState==2){ if(!currentSurfaceDrawn){surfaceReadyMs=System.currentTimeMillis();surfaceRecoveryTried=false;} /*recovery clock paused hidden: opening game after >45s stopped session instantly*/ if(hiddenSinceMs==0)hiddenSinceMs=System.currentTimeMillis();
             else if(drawnFrame&&System.currentTimeMillis()-hiddenSinceMs>1800000){ // drawn session hidden 30min: bubble+projection floated forever (10min cap was undrawn-only)
                 try{Toast.makeText(CaptureService.this,"اللعبة مخفية من زمان، انوقف التحسين — شغّله من ترجع لها",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
                 stopSession(); return; }
-            else if(!hiddenToastShown&&System.currentTimeMillis()-hiddenSinceMs>90000){
-                hiddenToastShown=true;
-                try{Toast.makeText(CaptureService.this,"اللعبة مو ظاهرة من زمان — إذا أعدت تشغيلها، وقّف التحسين وشغّله مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } }
+            else if(!hiddenToastShown&&System.currentTimeMillis()-hiddenSinceMs>(drawnFrame?15000:35000)){ /*round36 never-drawn = game still loading, 15s toast fired in-game; drawn-then-hidden keeps 15s stuck pointer*/
+                hiddenToastShown=true; if(bubble!=null)bubble.setText("AI\n؟"); /*round30 stuck-hidden static: alpha 0.02 forever, only panel button recovers and nothing pointed to it*/
+                try{Toast.makeText(CaptureService.this,"إذا انت داخل اللعبة والتحسين ما يبين، دوس فقاعة AI وبعدين «أنا داخل اللعبة»",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } }
         else {hiddenSinceMs=0;hiddenToastShown=false;}
         if(view!=null&&drawnFrame&&lastFpsVal>=0&&!view.renderHidden&&overlayUp
                 &&System.currentTimeMillis()-view.lastFrameMs<2000){ // hidden overlay = no GPU load: bench must not pass on it
             view.detailEngine.bench.recordOverlay(lastFpsVal,view.thermalFactor);
             view.depthEngine.bench.recordOverlay(lastFpsVal,view.thermalFactor); }
         // reconcile a failed panel alpha update (invisible touch-eating panel)
-        if(panelScroll!=null&&panelParams!=null){
+        if(panelScroll!=null&&panelParams!=null&&panelScroll.isAttachedToWindow()){ /*round54 detached reconcile threw+toast every ~3s forever*/
             boolean open=panelScroll.getVisibility()==android.view.View.VISIBLE;
             boolean touchable=(panelParams.flags
                 &WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)==0;
@@ -389,8 +445,8 @@ public class CaptureService extends Service {
                     &&(viewParams.width!=dispW||viewParams.height!=dispH)){
                 int ow=viewParams.width,oh=viewParams.height;
                 viewParams.width=dispW;viewParams.height=dispH;
-                try{wm.updateViewLayout(view,viewParams);}
-                catch(Throwable e){viewParams.width=ow;viewParams.height=oh;} }
+                try{wm.updateViewLayout(view,viewParams);geoFailCount=0;}
+                catch(Throwable e){viewParams.width=ow;viewParams.height=oh;geoFailToast();} }
             if(bubble!=null&&bubbleParams!=null
                     &&(bubbleParams.width!=bubbleSize||bubbleParams.height!=bubbleSize
                     ||bubbleParams.x<Math.round(16*dens)||bubbleParams.y<clampWinY(0,bubbleSize)
@@ -401,14 +457,14 @@ public class CaptureService extends Service {
                 bubbleParams.width=bubbleSize;bubbleParams.height=bubbleSize;
                 {int mx=Math.round(16*dens);bubbleParams.x=Math.max(mx,Math.min(Math.max(mx,dispW-bubbleSize-mx),ox));}
                 bubbleParams.y=clampWinY(oy,bubbleSize);
-                try{wm.updateViewLayout(bubble,bubbleParams);}
-                catch(Throwable e){bubbleParams.width=ow;bubbleParams.height=oh;
+                try{wm.updateViewLayout(bubble,bubbleParams);geoFailCount=0;}
+                catch(Throwable e){bubbleParams.width=ow;bubbleParams.height=oh;geoFailToast();
                     bubbleParams.x=ox;bubbleParams.y=oy;} }
             // Panel geometry was never retried: a failed rotation update
             // rolled params back to landscape x, leaving an open panel
             // fully offscreen in portrait -- first bubble tap then hid
             // the invisible panel and read as a dead press.
-            if(panelScroll!=null&&panelParams!=null){
+            if(panelScroll!=null&&panelParams!=null&&panelScroll.isAttachedToWindow()){ /*round55 detached panel rotation: throw+toast every tick*/
                 int tw=Math.min(panelWanted,Math.max(280,dispW-Math.round(32*dens))) /*16dp margins both sides: dispW-24 let panel extend offscreen-left on narrow/high-density*/;
                 if(panelParams.width!=tw||panelParams.x<0
                         ||panelParams.x>Math.max(0,dispW-tw)
@@ -418,8 +474,8 @@ public class CaptureService extends Service {
                     panelParams.x=clampPanelX(ox,tw);
                     panelParams.y=clampWinY(oy,panelScroll.getHeight()>0?panelScroll.getHeight():panelMaxH);
                     panelScroll.requestLayout();
-                    try{wm.updateViewLayout(panelScroll,panelParams);}
-                    catch(Throwable e){panelParams.width=ow;panelParams.x=ox;panelParams.y=oy;} } } }
+                    try{wm.updateViewLayout(panelScroll,panelParams);geoFailCount=0;}
+                    catch(Throwable e){panelParams.width=ow;panelParams.x=ox;panelParams.y=oy;geoFailToast();} } } }
         // Retry a failed capture/holder resize: vd.resize failure
         // zeroes lastCap and holder failure leaves lastHolder at the
         // old size, but nothing re-triggered resizeCapture until the
@@ -429,7 +485,7 @@ public class CaptureService extends Service {
         // the debounce guard keeps it from forcing vd.resize mid-drag.
         if(view!=null&&!resizeDebouncePending){
             int[] cs=captureSize();
-            if(cs[0]!=lastHolderW||cs[1]!=lastHolderH||(vd!=null&&lastCapW==0))
+            if(cs[0]!=lastHolderW||cs[1]!=lastHolderH||(vd!=null&&(lastCapW==0||lastCapDpi!=captureDpi()))) /*round24 VD DPI stale after density change*/
                 resizeCapture(); }
         // If capture frames stop (game minimised, single-app task hidden,
         // SurfaceTexture abandoned) the last enhanced frame would sit frozen
@@ -437,14 +493,30 @@ public class CaptureService extends Service {
         // bubble/panel stay alive so Muhammad can always stop it. While the
         // panel is open keep the last frame visible: slider changes poke a
         // redraw of it, and hiding it makes static-scene preview impossible.
-        if(!drawnFrame&&view!=null&&contentState!=2){view.poke();view.renotifySurface();
-            if(bubble!=null&&System.currentTimeMillis()-sessionStartMs>6000&&view.thermalFactor>0f)bubble.setText("AI\n…");}
+        if(!drawnFrame&&view!=null){boolean deliberateHidden=compareOff||strengthOff()||blackCapture||misaligned||contentState==2||overlayAlpha<=0.02f||vdFailed||view.thermalFactor<=0f; boolean hiddenOnly=contentState==2&&!compareOff&&!strengthOff()&&!blackCapture&&!misaligned&&overlayAlpha>0.02f&&!vdFailed&&view.thermalFactor>0f; /*round23 stuck-hidden+no-surface defeated alpha escalation: v16 symptom via two failures*/ if(!deliberateHidden||view.lastFrameMs==0||staleTickCount%5==0)view.poke(); if(!deliberateHidden||hiddenOnly)view.renotifySurface(); long nowMs=System.currentTimeMillis(); if(!deliberateHidden&&nowMs-sessionStartMs>8000&&nowMs-lastForceRebindMs>15000&&vd!=null&&view.cachedSurface!=null&&view.cachedSurface.isValid()){lastForceRebindMs=nowMs;forceRebind();} /*round20 renotify/rebind churned every 1s/15s during deliberate pauses*/ /*retry: single-shot marked before success could no-op on slow VD/static consumed frame, then no rebind until 45s watchdog*/ /*visible content, no frame 8s: rebind producer, not 45s open-game toast*/ /*poke even if visibility falsely hidden: alpha gate keeps it invisible, surface creation must not wait on that signal*/
+            if(!deliberateHidden)setOverlayAlpha(overlayWant()); /*round21 escalation needs stale tick; initial 0.10 otherwise stuck*/ else if(hiddenOnly)setOverlayAlpha(Math.min(0.02f,overlayAlpha)); /*round33 hidden escalation full alpha over launcher*/ /*round23 choke caps via escalated capA while no surface; surface-ready posts alpha back down if still hidden*/ if(bubble!=null&&System.currentTimeMillis()-sessionStartMs>6000&&view.thermalFactor>0f&&!view.renderHidden&&!"AI\n…".contentEquals(bubble.getText()))bubble.setText("AI\n…"); /*round23 label flipped AI/AI… 1Hz pre-drawn render-hidden*/}
+        if(android.os.Build.VERSION.SDK_INT>=31){try{android.hardware.input.InputManager im=(android.hardware.input.InputManager)getSystemService(INPUT_SERVICE);
+          if(im!=null){float capRaw=im.getMaximumObscuringOpacityForTouch(); float cap=Float.isFinite(capRaw)?Math.max(0f,Math.min(0.75f,capRaw-0.01f)):overlayAlpha; /*round52 NaN cap stuck alpha/status/compensation, never recovered*/ /*0.75: alphaComp 1.33<1.35 cap fully compensates, 5x touch margin vs 0.79, less lag ghost*/
+            if(cap<overlayAlpha||Math.abs(cap-overlayAlpha)>0.02f||(overlayAlpha<=0.02f)!=(cap<=0.02f)){ /*round26 cap 0.01->0.03 stranded <=0.02 deliberate-hidden forever*/ /*decrease immediate: hysteresis left alpha above touch cap, game dropped presses*/boolean wasAlphaHidden=overlayAlpha<=0.02f;float prevCap=overlayAlpha;overlayAlpha=cap; if(prevCap>=0.6f&&cap<0.6f&&System.currentTimeMillis()-alphaCapToastMs>60000){alphaCapToastMs=System.currentTimeMillis();try{Toast.makeText(CaptureService.this,cap<=0.02f?"الجهاز مخلي شفافية التحسين صفر، ما راح يبين":"الجهاز قلّل شفافية التحسين، راح يبين أضعف",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}} /*round24 mid-session cap drop read as nothing-changed*/if(view!=null)view.overlayAlpha=cap;reconcileRenderHidden();if(wasAlphaHidden&&cap>0.02f){needFreshProbe();if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}if(drawnFrame)grantPreview(60000);if(view!=null)view.poke();} /*static scene: alpha rose over transparent clear, invisible until movement; probe state stale while hidden*/ if(contentState!=2)setOverlayAlpha(drawnFrame?overlayWant():Math.max(overlayWant(),Math.min(0.02f,overlayAlpha))); /*round35 cap change pre-first-frame applied up to 1s late: touches dropped / alpha stuck floor*/}}}catch(Throwable ignored){}} /*cap sampled once: transient low reading made effect invisible all session*/
         if(drawnFrame&&view!=null){
+            if(!currentSurfaceDrawn&&contentState!=2&&surfaceReadyMs>0&&!compareOff&&!strengthOff()&&view.thermalFactor>0f&&!blackCapture&&!misaligned&&overlayAlpha>0.02f&&!vdFailed){
+              long surfAge=System.currentTimeMillis()-surfaceReadyMs;
+              if(surfAge>3000&&System.currentTimeMillis()-lastForceRebindMs>10000){lastForceRebindMs=System.currentTimeMillis();view.poke();forceRebind();} /*round53 recreated surface static alpha 0.10/0.35 until 15s*/
+              if(surfAge>15000&&!surfaceRecoveryTried){surfaceRecoveryTried=true;view.poke();forceRebind();}
+              else if(surfAge>45000){try{Toast.makeText(CaptureService.this,"انقطعت صورة الالتقاط بعد إعادة إنشاء السطح، شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession(); return;} } /*bounded recovery, not indefinite zombie; static visible game gets 45s + renotify*/
+            if(boundSurface!=null&&!boundSurface.isValid()&&(compareOff||strengthOff()||view.thermalFactor<=0f||blackCapture||misaligned||overlayAlpha<=0.02f)){surfaceReadyMs=System.currentTimeMillis();surfaceRecoveryTried=false;} /*round26 fresh recovery window on pause exit*/
+            if(vd!=null&&boundSurface!=null&&!boundSurface.isValid()&&System.currentTimeMillis()-view.lastFrameMs>10000&&contentState!=2&&!compareOff&&!strengthOff()&&view.thermalFactor>0f&&!blackCapture&&!misaligned&&overlayAlpha>0.02f&&!vdFailed){ /*round26 deliberate pause (thermal cool) killed by invalid bound surface, neighbours exempt*/
+              if(!surfaceRecoveryTried){surfaceRecoveryTried=true;surfaceReadyMs=System.currentTimeMillis();view.poke();forceRebind();}
+              else if(System.currentTimeMillis()-surfaceReadyMs>45000&&System.currentTimeMillis()-visibleSinceMs>45000){try{Toast.makeText(CaptureService.this,"انقطعت صورة الالتقاط، شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession(); return;} }
             // Ghost suppression ends once a real new frame was drawn
             // (ghostCheck normally beats this 1s tick to it).
-            if(suppressGhost&&view.lastFrameMs>ghostFrameMs)
+            if(suppressGhost&&view.lastFrameMs>ghostFrameMs&&System.currentTimeMillis()-ghostSinceMs>=400) /*round51*/
                 suppressGhost=false;
             long age=System.currentTimeMillis()-view.lastFrameMs;
+            if(age>10000&&contentState!=2&&!compareOff&&!strengthOff()&&view.thermalFactor>0f&&!blackCapture&&!misaligned&&overlayAlpha>0.02f&&!vdFailed){
+              long drawAge=System.currentTimeMillis()-view.lastDrawMs;
+              if(drawAge>12000&&System.currentTimeMillis()-visibleSinceMs>12000&&(currentSurfaceDrawn||System.currentTimeMillis()-surfaceReadyMs>45000)){ /*round50 heartbeat killed recreated-surface session ~12s, before its 15s rebind/45s recovery path*/try{Toast.makeText(CaptureService.this,"توقفت صورة التحسين، شغّله مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession(); return;}
+              if(drawAge>2000)view.poke(); } /*static menu: poke redraw advances heartbeat; stalled GL thread does not, frozen sheet bounded ~12s not 60-180s zombie*/
             // Known-visible single-app task: a static pause menu produces
             // no frames and must not make enhancement disappear. Unknown
             // (whole-screen) gets 10s before hiding a possibly-dead frame.
@@ -454,12 +526,13 @@ public class CaptureService extends Service {
             // frame up forever just because the panel is open (30s preview)
             // or the single-app task claims visible (60s static menu)
             if(probeFreshNeeded&&System.currentTimeMillis()>=probeFreshDeadlineMs)probeFreshNeeded=false; // static scene: no probe is coming, do not hide enhancement forever
-            boolean stale=age>(singleAppProven&&contentState==1?180000:panelOpen?30000:60000 /*fullscreen single-app pause is unproven: 10s hid enhancement on static menu*/); /*proven-visible single-app: visibility+onStop+black-probe are authoritative; 60s hid enhancement on pause menus against stable order*/
+            if(uiDragCount>0&&uiDragSinceMs>0&&System.currentTimeMillis()-uiDragSinceMs>60000){uiDragCount=0;bubbleDragCounted=false;panelDragCounted=false;} /*round55 expiry after setOverlayAlpha restored alpha a tick late on static scene*/
+            boolean stale=age>((contentState==1&&singleAppProven)?180000:60000) /*round40 whole-screen unproven got 180s frozen cap*/ /*round27 visible static menu*/&&System.currentTimeMillis()>previewUntilMs; /*proven-visible single-app: visibility+onStop+black-probe are authoritative; 60s hid enhancement on pause menus against stable order*/
             float want=stale?0f:overlayWant(); // compare/black/misaligned/content-hidden all fail open at alpha 0 (true before / real game, no dark or offset sheet)
             setOverlayAlpha(want);
-            if(age>2500&&bubble!=null&&lastFpsVal!=-1){lastFpsVal=-1;bubble.setText(view.thermalFactor<=0f?"AI\nحرارة":"AI");}
-            if(age<2500){staleToastShown=false;lastStaleToastMs=0;}
-            else if(stale&&contentState!=2&&!(singleAppProven&&contentState==1)&&!suppressGhost&&!staleToastShown){ // once per stale episode: repeating every 30s forever on a static menu was pure nagging, advice wrong for a pause screen
+            if(age>2500&&bubble!=null){lastFpsVal=-1;boolean keepDot=want>0f&&overlayUp&&view.thermalFactor>0f&&contentState!=2; /*round43 static menu lost FPS/dot after 2.5s while enhanced frame still up 60/180s, read as not started*/ String bt=view.thermalFactor<=0f?"AI\nحرارة":keepDot?"AI\n•":"AI"; if(!bt.contentEquals(bubble.getText())&&!(contentState==2&&hiddenToastShown&&"AI\n؟".contentEquals(bubble.getText())))bubble.setText(bt);}
+            if(age<2500){staleToastShown=false;staleRebindTried=false;lastStaleToastMs=0;lastStaleRebindMs=0;} if(age>20000&&(!staleRebindTried||System.currentTimeMillis()-lastStaleRebindMs>60000) /*round56 one failed rebind alpha0 zombie forever; retry 60s*/&&!(contentState==1&&singleAppProven) /*round49 static proven single-app rebound every ~20s forever*/ /*round44 panel-open stall never rebound while diagnosing*/&&contentState!=2&&!compareOff&&!strengthOff()&&!blackCapture&&!misaligned&&!vdFailed){staleRebindTried=true;lastStaleRebindMs=System.currentTimeMillis();forceRebind();} /*round40 capture stall frozen sheet up to 180s, no rebind recovery*/
+            else if(stale&&!panelOpen&&contentState!=2&&!suppressGhost&&!staleToastShown&&overlayWant()>0f){ /*round44 stale toast over open panel*/ /*round34 toast fired during compare/strength0/thermal/black deliberate-off, wrong advice + consumed genuine toast*/ // once per stale episode: repeating every 30s forever on a static menu was pure nagging, advice wrong for a pause screen
                 // Any content state, not just unknown: single-app stale-hide
                 // was silent, so enhancement vanishing on a static menu (or
                 // dead capture) was indistinguishable from a bug.
@@ -467,6 +540,7 @@ public class CaptureService extends Service {
                 try{Toast.makeText(CaptureService.this,"الصورة واقفة — إذا ما رجعت، وقّف التحسين من فقاعة AI وشغّله مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } }
         } };
     final Runnable watchdog=new Runnable(){public void run(){
+        {long nowW=System.currentTimeMillis(); long gapW=lastWatchdogMs>0?nowW-lastWatchdogMs:0; lastWatchdogMs=nowW; if((gapW>75000||screenOffSeen)&&!destroyed&&!stopping&&!drawnFrame){watchdogTries=0; resetRecoveryClocks(); return; /*round38 reset re-arms, explicit post queued twice*/}} /*round23 sleep counted toward watchdog tries/stop*/
         // Require a DRAWN frame: captured-but-never-drawn (GL failure)
         // is a broken session, not a working one with invisible output.
         if(destroyed||stopping||drawnFrame) return;
@@ -474,21 +548,23 @@ public class CaptureService extends Service {
         // yet. That is not a broken capture, so keep waiting (bubble and
         // notification remain as the way out) instead of killing the
         // session before he reaches the game.
-        if((compareOff||strengthOff()||(view!=null&&view.thermalFactor<=0f))&&sessionStartMs>0&&System.currentTimeMillis()-sessionStartMs<600000){ mainH.postDelayed(this,6000); return; } // thermal/compare before first drawn frame is a deliberate pause, not dead capture (capped 10min)
+        if(contentState==2&&hiddenSinceMs>0&&System.currentTimeMillis()-hiddenSinceMs>600000){ try{Toast.makeText(CaptureService.this,"اللعبة مو ظاهرة للنظام من زمان، انوقف التحسين — إذا انت داخلها شغّله ودوس «أنا داخل اللعبة»",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession(); return; }
+        {boolean inter=true; try{android.os.PowerManager pm=(android.os.PowerManager)getSystemService(POWER_SERVICE); if(pm!=null)inter=pm.isInteractive();}catch(Throwable ignored){} if(!inter){screenOffSeen=true; if(contentState!=2){mainH.postDelayed(this,6000); return;}} /*round28*/} /*round26 screen-off watchdog counted tries/toasted/stopped*/
+        {boolean panelVis=panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE; if(!panelVis)panelExemptSinceMs=0; else if(panelExemptSinceMs==0)panelExemptSinceMs=System.currentTimeMillis(); if((panelVis&&System.currentTimeMillis()-panelExemptSinceMs<600000)||compareOff||strengthOff()||blackCapture /*round39 panel configuring killed session; round43 panel exemption was indefinite, dead capture zombie while diagnosing*/||misaligned||overlayAlpha<=0.02f||(view!=null&&view.thermalFactor<=0f)){ mainH.postDelayed(this,6000); return; }} // round20 black/misaligned fail-open pre-drawn got open-game toasts + stop at ~135s inside the game; deliberate pause is not dead capture
         if(contentState==2){ // selected app never opened: do not float forever silently
             if(hiddenSinceMs>0&&System.currentTimeMillis()-hiddenSinceMs>600000){
-                try{Toast.makeText(CaptureService.this,"اللعبة ما انفتحت، انوقف التحسين — شغّله من تفتحها",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
+                try{Toast.makeText(CaptureService.this,"اللعبة مو ظاهرة للنظام من زمان، انوقف التحسين — إذا انت داخلها شغّله ودوس «أنا داخل اللعبة»",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
                 stopSession(); return; }
             mainH.postDelayed(this,6000); return; }
         if(++watchdogTries<3){ // slow game load / still navigating: warn, don't kill
-            try{Toast.makeText(CaptureService.this,"ما وصلت صورة اللعبة للتحسين — إذا اخترت تطبيق واحد جرّب الشاشة كلها، أو افتح اللعبة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
+            try{String stage=view==null||view.cachedSurface==null?"ما انخلق سطح الصورة بعد — انتظر لحظة أو شغّل التحسين مرة ثانية":vd==null?"ما بدأ الالتقاط بعد — شغّل التحسين مرة ثانية":boundSurface==null||!boundSurface.isValid()?"ما ارتبط الالتقاط بالسطح بعد — شغّل التحسين مرة ثانية":"ما وصلت صورة اللعبة للتحسين — الالتقاط عالق، إذا اخترت تطبيق واحد جرّب الشاشة كلها" /*round30 said open game while in it*/; if(!(contentState==1&&boundSurface!=null&&boundSurface.isValid()))Toast.makeText(CaptureService.this,stage,Toast.LENGTH_LONG).show(); /*round40 watchdog toast inside loading game, bubble/panel already show waiting*/}catch(Throwable ignored){} /*round23 stage-named toast diagnoses nothing-changed from his video*/
             mainH.postDelayed(this,45000); return; }
         android.util.Log.e("aigfx","no capture frame, stopping");
         try{Toast.makeText(CaptureService.this,"ما وصلت صورة الالتقاط، جرّب مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
         stopSession(); } };
     // Bubble long-press must fire while held, not only on release: a user
     // holding a frozen-looking bubble expects it to stop under his finger.
-    final Runnable bubbleLongPress=()->{ if(!destroyed&&!stopping&&bubble!=null){
+    final Runnable bubbleLongPress=()->{ long bd=bubbleDownMs;bubbleDownMs=0; if(bd>0&&android.os.SystemClock.uptimeMillis()-bd>1600)return; /*round29 main stall >300ms during hold (panel build) made long-press dead while held; UP queued before timer still removes it*/ /*overdue timer after main freeze stopped session under released finger; UP event-time fallback still handles genuine hold*/ if(!destroyed&&!stopping&&bubble!=null){
         try{bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);}catch(Throwable ignored){}
         try{Toast.makeText(this,"انوقف التحسين",Toast.LENGTH_SHORT).show();}catch(Throwable ignored){}
         if(pendingStart){cancelPending=true;pendingStart=false;} // user stop also cancels a granted-but-undelivered restart
@@ -510,6 +586,15 @@ public class CaptureService extends Service {
     // Preset the live view is actually showing (-1 = none), so the home
     // screen can detect a selection that never reached the game (card tap
     // during the start-wait, then pause/process-death ate the waiter).
+    static boolean hasDrawnFrame(){ CaptureService s=instance; return s!=null&&s.drawnFrame; }
+    static long frameAgeSec(){ CaptureService s=instance; return (s==null||s.view==null||!s.drawnFrame)?-1:Math.max(0,(System.currentTimeMillis()-s.view.lastFrameMs)/1000); } /*real capture age: artificial preview stamps removed round 7*/
+    static String statusReason(){ CaptureService s=instance; if(s==null||s.view==null)return null;
+        if(s.vdFailed)return "انقطع الالتقاط"; if(s.blackCapture)return s.manualHidden?"أخفيت التحسين يدوياً":"اللعبة تمنع الالتقاط، التحسين مخفي";
+        if(s.misaligned)return "نافذة منقسمة/عائمة، التحسين مخفي"; if(s.compareOff)return "المقارنة شغالة، التحسين مطفي";
+        if(s.strengthOff())return "القوة قريبة من صفر، التحسين مطفي"; if(s.view.thermalFactor<=0f)return "حرارة عالية، التحسين مطفي مؤقتاً";
+        if(s.uiDragCount>0&&!s.singleAppProven)return "التحسين يرجع بعد لحظة"; if(s.suppressGhost||s.probeFreshNeeded)return "التحسين يرجع بعد لحظة"; if(s.drawnFrame&&!s.currentSurfaceDrawn)return "الصورة ترجع بعد لحظة"; if(s.overlayAlpha<=0.02f)return "الجهاز مخلي الشفافية صفر"; if(s.contentState==2)return "اللعبة مو ظاهرة للنظام — إذا انت داخلها دوس فقاعة AI وبعدين «أنا داخل اللعبة»"; if(s.overlayAlpha<0.6f)return "شفافية الجهاز منخفضة، التحسين أخف"; /*round31 home said working at alpha0.35, v16 wording*/
+        if(!s.drawnFrame){if(s.view.cachedSurface==null)return "بانتظار سطح الصورة"; if(s.vd==null)return "بانتظار بدء الالتقاط"; if(s.boundSurface==null||!s.boundSurface.isValid())return "بانتظار ربط الالتقاط";} /*round23 home collapsed first-frame stages*/
+        if(s.view.probeFailed)return "فحص الصورة متعطل"; return null; } /*home claimed working in every hidden/paused state*/
     static int currentPreset(){ CaptureService s=instance;
         return (s==null||s.view==null)?-1:Math.max(0,Math.min(5,s.view.preset)); }
     // true from service start until instance/running are set at the end of
@@ -549,13 +634,12 @@ public class CaptureService extends Service {
         if(blackCapture&&!blackToastShown){blackToastShown=true;
             try{Toast.makeText(this,"اللعبة تمنع الالتقاط (صورة سوداء) — التحسين مخفي حتى ترجع الصورة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}}
         if(uiMovedWhileHidden&&!blackCapture&&!misaligned){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}
-        else if(contentState!=2&&drawnFrame)setOverlayAlpha(overlayWant()); }
+        else if(contentState!=2&&drawnFrame)setOverlayAlpha(overlayWantNow()); }
     static boolean applyPreset(int preset){ CaptureService s=instance;
         if(s==null||s.view==null||s.stopping||s.destroyed||s.vdFailed) return false;
         s.clearCompare();
         int idx=Math.max(0,Math.min(5,preset)); s.view.preset=idx; s.view.wet=EnhanceView.PRESET[idx][5];
-        if(s.contentState!=2&&s.drawnFrame){s.view.lastFrameMs=System.currentTimeMillis();
-            if(s.suppressGhost)s.ghostFrameMs=s.view.lastFrameMs;
+        if(s.contentState!=2&&s.drawnFrame){s.grantPreview(30000);
             if(!s.compareOff)s.setOverlayAlpha(s.overlayWant());}
         s.view.poke();
         if(s.wetBar!=null) s.wetBar.setProgress(Math.round(s.view.wet*100));
@@ -638,6 +722,17 @@ public class CaptureService extends Service {
     // second on rotation still lands on the right size.
     void adoptContentSize(){
         if(contentW<=0||contentH<=0||dispW<=0||dispH<=0) return;
+        // Android centres captured content on the VD surface, so bounds
+        // probe diff~0 for split/floating windows: geometry gate instead.
+        // Bar-excluded fullscreen is ~92-98%; <90% either dim cannot align.
+        boolean transpose=Math.abs(contentW-dispH)<dispH*0.10f&&Math.abs(contentH-dispW)<dispW*0.10f; /*rotation race: content/display transposed, not split-screen*/
+        if(geoOverrideW!=0&&(Math.abs(contentW-geoOverrideW)>Math.max(8,geoOverrideW/100)||Math.abs(contentH-geoOverrideH)>Math.max(8,geoOverrideH/100))){geoOverrideW=0;geoOverrideH=0;}else if(geoOverrideW!=0){/*round47 anchor: following <=1pct steps drifted override 97->50pct, gate bypassed forever*/} /*round44 1px resize cleared override: re-trip+toast loop; round38 genuine resize clears*/ if(singleAppProven&&!transpose&&geoOverrideW==0&&(dispH>dispW?(contentW<dispW*0.98f||contentH<dispH*0.82f):(contentH<dispH*0.98f||contentW<dispW*0.90f))){ /*round46 offset 90-98% split/floating passed centred probe, permanent double edges; bars shrink only portrait height/landscape width*/ geometryMisaligned=true;
+            if(!misaligned){misaligned=true;reconcileRenderHidden();setOverlayAlpha(0f);
+                if(!misalignToastShown){misalignToastShown=true;
+                    try{Toast.makeText(this,"الشاشة منقسمة/نافذة عائمة — التحسين مخفي حتى ترجع اللعبة ملء الشاشة",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}}}
+        } else if(dispH>dispW?(contentW>=dispW*0.98f&&contentH>=dispH*0.82f):(contentH>=dispH*0.98f&&contentW>=dispW*0.90f)){ boolean wasGeo=geometryMisaligned;geometryMisaligned=false;
+            if(misaligned&&wasGeo){misaligned=false; /*only clear own geometry trip, not probe trip*/misalignToastShown=false;resetRecoveryClocks();grantPreview(30000);reconcileRenderHidden(); /*round34 geometry exit kept watchdog/surface clocks: next tick stopped healthy session*/
+            if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else if(drawnFrame)setOverlayAlpha(overlayWant());} }
         float contentAspect=(float)contentW/contentH;
         float displayAspect=(float)dispW/dispH;
         if(Math.abs(contentAspect-displayAspect)/displayAspect>=0.02f){
@@ -662,25 +757,33 @@ public class CaptureService extends Service {
     // frame, then a zombie session with only the bubble alive.
     boolean bindSurface(VirtualDisplay target,android.view.Surface s,EnhanceView v){
         if(s!=null&&s.isValid()){
-            try{target.setSurface(s);synchronized(this){if(view==v)vdFailed=false;}return true;} // unconditional clear could erase a concurrent gen-guarded surfaceFail, zombie session
+            try{target.setSurface(s);boolean wasFailed;synchronized(this){wasFailed=vdFailed;if(view==v){boundSurface=s;if(!wasFailed||(++failRescues<=2&&(failRescueMs=System.currentTimeMillis())>0)) /*round51*/{vdFailed=false;failToken++;failStopToken=0;}} /*round49 bind rescue without drawn frame cancelled fail-stop forever: zombie bubble*/}mainH.post(()->{if(view==v&&!destroyed&&!stopping){if(wasFailed){needFreshProbe();if(view!=null&&view.prog==0){view.progAttempts=0;view.progFailNotified=false;view.progRetry=119;}} /*round55 prog-dead rescued by rebind then zombie to watchdog; re-fail exhausts rescue budget*/ /*round48 bind success != capture recovery: alpha over black/offset/frozen sheet, GL failures defeated fail-stop*/reconcileRenderHidden();setOverlayAlpha(overlayWantNow());if(view!=null)view.poke();}});return true;} /*round45 rebind waited stale tick*/ // unconditional clear could erase a concurrent gen-guarded surfaceFail, zombie session
             catch(Throwable e){android.util.Log.e("aigfx","setSurface",e);} }
         android.view.Surface latest=v==null?null:v.cachedSurface;
         if(latest!=null&&latest!=s&&latest.isValid()){
-            try{target.setSurface(latest);synchronized(this){if(view==v)vdFailed=false;}return true;}
+            try{target.setSurface(latest);boolean wasFailed;synchronized(this){wasFailed=vdFailed;if(view==v){boundSurface=latest;if(!wasFailed||(++failRescues<=2&&(failRescueMs=System.currentTimeMillis())>0)) /*round51*/{vdFailed=false;failToken++;failStopToken=0;}} /*round49 bind rescue without drawn frame cancelled fail-stop forever: zombie bubble*/}mainH.post(()->{if(view==v&&!destroyed&&!stopping){if(wasFailed){needFreshProbe();if(view!=null&&view.prog==0){view.progAttempts=0;view.progFailNotified=false;view.progRetry=119;}} /*round55 prog-dead rescued by rebind then zombie to watchdog; re-fail exhausts rescue budget*/ /*round48*/reconcileRenderHidden();setOverlayAlpha(overlayWantNow());if(view!=null)view.poke();}});return true;}
             catch(Throwable e){android.util.Log.e("aigfx","setSurface latest",e);} }
         return false; }
     // A capture surface that cannot be bound is a dead session, not a
     // working one: fail cleanly (like createVirtualDisplay failure) so
     // Muhammad can restart, instead of leaving a frozen overlay/bubble.
+    void forceRebind(){ // renotify re-sent boundSurface and bind path ignored it
+        android.os.Handler h=captureWorker(); if(h==null)return;
+        final VirtualDisplay target=vd; final EnhanceView v=view; final int gen=sessionGen;
+        h.post(()->{ final android.view.Surface s=v==null?null:v.cachedSurface; /*round32 captured surface stale by queue time, newer surface ignored*/ if(target==null||v==null||s==null||!s.isValid()||destroyed||stopping||view!=v||gen!=sessionGen||vd!=target)return; /*queued rebind must not touch newer session*/
+            try{target.setSurface(null);}catch(Throwable ignored){}
+            if(!bindSurface(target,s,v)){synchronized(CaptureService.this){if(boundSurface==s)boundSurface=null;} /*renotify rescue ignored same surface*/ failCapture(v,gen);} }); }
     void failCapture(EnhanceView v,int gen){
         synchronized(this){
-            if(view==v&&gen==sessionGen&&!stopping) vdFailed=true; }
+            if(view==v&&gen==sessionGen&&!stopping){vdFailed=true;boundSurface=null;} /*round21 rescue renotify skipped rebind when failed surface was boundSurface*/ }
+        mainH.post(()->{if(view==v&&gen==sessionGen){reconcileRenderHidden();setOverlayAlpha(0f);}}); /*hide frozen sheet now, not at stop*/
         // delayed recheck: a recreated GL surface may bind successfully a
         // beat later (bindSurface clears vdFailed); stopping unconditionally
         // killed that recovered healthy session.
-        mainH.postDelayed(()->{ if(view==v&&gen==sessionGen&&!destroyed&&!stopping&&vdFailed){
-            try{Toast.makeText(this,"انقطعت صورة الالتقاط، شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
-            stopSession(); } },750); }
+        mainH.postDelayed(()->{ if(view==v&&gen==sessionGen&&!destroyed&&!stopping&&vdFailed)v.renotifySurface(); },1000); // rescue attempt before deadline: renotify was 1s pre-first-frame, after the old 750ms stop
+        scheduleFailStopOnce(v,gen); } /*round45*/
+    void scheduleFailStopOnce(EnhanceView v,int gen){ int tok; synchronized(this){if(view!=v||gen!=sessionGen||stopping||failStopToken!=0||!vdFailed)return; /*round47 concurrent bind cleared vdFailed then token orphaned: next failure never stopped*/ /*round46 round45 guard failStopToken==failToken+1 dead: both set equal, stop postponed forever; old-gen consumed slot*/ tok=++failToken; failStopToken=tok;} scheduleFailStop(v,gen,0,tok); }
+    void scheduleFailStop(EnhanceView v,int gen,int tries,int tok){ mainH.postDelayed(()->{ if(view!=v||gen!=sessionGen||destroyed||stopping||!vdFailed||tok!=failToken){synchronized(CaptureService.this){if(failStopToken==tok)failStopToken=0;}return;} /*round47 orphan token*/ /*round38 old chain killed rescued+refailed session early*/ if(!vdCreating||tries>=8){ try{Toast.makeText(this,"انقطعت صورة الالتقاط، شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} stopSession(); } else scheduleFailStop(v,gen,tries+1,tok); },2500); } /*round20 vdCreating in flight skipped the only recheck: hung creation = zombie bubble forever; bounded ~20s repeat*/
     boolean promoteForeground(){
       try{ promoteForegroundInner(); return true; }
       catch(Throwable e){ // FGS timeout kills process if startForeground never lands
@@ -728,11 +831,11 @@ public class CaptureService extends Service {
             return START_NOT_STICKY; }
         int gen=intent!=null?intent.getIntExtra("gen",0):0;
         if(gen!=0&&gen<latestStartGen){promoteForeground(); // stale delayed delivery: FGS obligation only. stopSelf(startId) here would stop the NEWER healthy session, because this late intent is the most recently delivered startId
-            if(view==null&&proj==null&&!starting)stopSelf(startId); return START_NOT_STICKY;}
+            if(view==null&&proj==null&&!starting&&!pendingStart)stopSelf(startId); /*round41 stale start killed queued newer consent, waiter dead 30s*/ return START_NOT_STICKY;}
         if(gen>latestStartGen)latestStartGen=gen;
         startSeen=true; pendingStart=false; // delivered: waiter may now fail fast on give-up
         if(cancelPending){cancelPending=false;promoteForeground(); // stop pressed before delivery: promote first (FGS timeout), build nothing; same guard: never kill a newer live session
-            if(view==null&&proj==null&&!starting)stopSelf(startId); return START_NOT_STICKY;}
+            if(view==null&&proj==null&&!starting&&!pendingStart)stopSelf(startId); /*round41 stale start killed queued newer consent, waiter dead 30s*/ return START_NOT_STICKY;}
         try{ return startInternal(intent); }
         catch(Throwable e){ // never crash the app: stop cleanly, user can retry
             android.util.Log.e("aigfx","start failed",e);
@@ -762,16 +865,16 @@ public class CaptureService extends Service {
         // view gone): tear the old session down, start fresh here. Without
         // this the old projection/windows would leak under the new session.
         if(stopping||proj!=null||view!=null||bubble!=null||panelScroll!=null) cleanup();
-        destroyed=false; stopping=false; drawnFrame=false; vdFailed=false; staleToastShown=false; starting=true; watchdogTries=0;overlayFalseCount=0;detachedCount=0;resizeFailCount=0;hiddenSinceMs=0;hiddenToastShown=false;lastFpsVal=-1;lastStaleToastMs=0;
+        destroyed=false; stopping=false; drawnFrame=false; boundSurface=null; lastForceRebindMs=0; currentSurfaceDrawn=false; /*round32 boundSurface leaked across sessions*/ previewUntilMs=0; surfaceReadyMs=0; surfaceRecoveryTried=false; vdFailed=false; staleToastShown=false; staleRebindTried=false; /*round41 leaked: next session skipped stall rebind*/ starting=true; watchdogTries=0;overlayFalseCount=0;detachedCount=0;resizeFailCount=0;alphaFailCount=0; /*round25 alpha failures leaked across sessions*/hiddenSinceMs=0;hiddenToastShown=false;lastFpsVal=-1;lastStaleToastMs=0;
         // vdCreating/pendingSurface deliberately NOT reset here: they are
         // generation-tagged (see field), so an in-flight create from the
         // previous session cannot block or duplicate this session's.
         panelBuilding=false; pendingPanelOpen=false;
         contentState=0; singleAppProven=false; contentW=contentH=0; overlayUp=false;
-        suppressGhost=false; ghostTries=0; uiMovedWhileHidden=false; probeFreshNeeded=false; sessionStartMs=System.currentTimeMillis();
+        suppressGhost=false; ghostTries=0; uiMovedWhileHidden=false; uiDragCount=0; bubbleDragCounted=false; panelDragCounted=false; /*round49 panel drag flag leaked across sessions: next drag uncounted, ghost returned*/ probeFreshNeeded=false; surfaceExtends=0;panelExemptSinceMs=0;screenOffSeen=false;failStopToken=0;failRescues=0; /*round50 rescue budget leaked across same-object restart: first rebind of new session never cleared vdFailed*/ /*round45 session leaks*/ sessionStartMs=System.currentTimeMillis(); visibleSinceMs=sessionStartMs; lastStaleTickMs=0; lastWatchdogMs=sessionStartMs; staleTickCount=0; /*round22 stale visible clock from prior session weakened heartbeat guards*/
         mainH.removeCallbacks(ghostCheck);
-        blackCapture=misaligned=blackToastShown=misalignToastShown=false;
-        blackCount=misalignCount=alignCount=0;
+        blackCapture=misaligned=geometryMisaligned=blackToastShown=misalignToastShown=false;fullBoundsCount=0;panelFailCount=0;geoFailCount=0;manualHidden=false; /*round55 counters leaked across sessions*/
+        geoOverrideW=0;geoOverrideH=0;blackCount=1;misalignCount=2; /*round39 override leaked across sessions*/alignCount=blackRecover=0; /*round35 first frame full alpha before classification: one probe trips black/misalign, normal scene unaffected*/
         lastHolderW=lastHolderH=0;
         compareOff=false; scaleInitDone=false; lastCapW=lastCapH=lastCapDpi=0; sessionGen++;
         final int gen=sessionGen;
@@ -827,32 +930,34 @@ public class CaptureService extends Service {
             if(proj!=myProj) return;
             // Hidden alone is not proof (whole-screen lock/unlock fires
             // it too); only a differing content size proves single-app.
+            if(!visible){try{android.os.PowerManager pm2=(android.os.PowerManager)getSystemService(POWER_SERVICE);android.app.KeyguardManager km=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);if(pm2!=null&&pm2.isInteractive()&&(km==null||!km.isKeyguardLocked()))singleAppProven=true;}catch(Throwable ignored){}} /*round28 fullscreen single-app hidden while unlocked proves single-app; whole-screen lock excluded*/
             if(!visible&&contentW>0&&dispW>0&&(contentW<dispW*0.98f||contentH<dispH*0.98f
                 ||Math.abs((float)contentW/contentH-(float)dispW/dispH)/((float)dispW/dispH)>=0.02f)
                 &&!(contentW==dispH&&contentH==dispW))singleAppProven=true;
             if(!visible&&contentState!=2)hiddenSinceMs=System.currentTimeMillis(); // stamp at hide, not up to ~1s later in staleCheck: frame-proven restore gate keys off this
-            contentState=visible?1:2;
-            mainH.post(()->{ if(proj!=myProj||destroyed||stopping) return;
-              if(!visible){ setOverlayAlpha(0f); if(panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE)try{setPanelVisible(false);}catch(Throwable ignored){} } /*panel must not float over launcher/other apps; bubble stays escape*/ // hide now, not after
+            int prevContentState=contentState; contentState=visible?1:2; /*round35 first visible after lost hidden callback: escalation clock ran from consent*/
+            mainH.post(()->{ if(proj!=myProj||destroyed||stopping||visible!=(contentState==1)) return; /*round28 superseded hide/show post closed panel*/
+              if(!visible){ reconcileRenderHidden(); setOverlayAlpha((currentSurfaceDrawn||drawnFrame)?0f:Math.min(0.02f,overlayAlpha)); /*round28 deliberate-hide floor*/ /*round22 hidden drawn session kept 10% sheet*/ if(panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE)try{setPanelVisible(false);}catch(Throwable ignored){} } /*panel must not float over launcher/other apps; bubble stays escape*/ // hide now, not after
                 // the 2.5s stale timeout leaves a frozen frame over the
                 // launcher / another app
-              else { watchdogTries=0; hiddenSinceMs=0; hiddenToastShown=false; boolean had=drawnFrame; // hidden caps are continuous-hidden: a brief return between 5s stale ticks must not accumulate toward the 10/30min stops
+              else { reconcileRenderHidden(); long hiddenFor=hiddenSinceMs>0?System.currentTimeMillis()-hiddenSinceMs:0; if(prevContentState==0||hiddenFor>2000){watchdogTries=0;visibleSinceMs=System.currentTimeMillis();lastFpsVal=-1;} /*round41 visibility flap starved alpha escalation+watchdog forever*/ if(hiddenFor>0&&hiddenFor<=2000){blackCount=Math.max(blackCount,1);misalignCount=Math.max(misalignCount,2);} /*round41 quick return dark/offset sheet 1.5-2.25s*/ /*round35 badge/FPS stale after resurrection at same fps*/ /*round30 repeated visible callbacks reset watchdog+alpha clocks forever*/ hiddenSinceMs=0; hiddenToastShown=false; boolean had=drawnFrame; if(had&&hiddenFor>2000)needFreshProbe(); /*black/geometry state stale while hidden: return painted dark/misaligned sheet until probes tripped*/ // hidden caps are continuous-hidden: a brief return between 5s stale ticks must not accumulate toward the 10/30min stops
                 // A static game may deliver no new frame on return, so
                 // lastFrameMs would keep the overlay hidden forever.
                 // Visibility is authoritative: grant a fresh stale window.
-                if(view!=null){ if(had){ view.lastFrameMs=System.currentTimeMillis();
+                if(view!=null){ if(had&&(prevContentState!=1||hiddenFor>0)){ grantPreview(60000); /*round50 repeated visible callback renewed frozen-frame preview forever, stale cap never hid dead capture*/
                     // artificial stamp must not end ghost suppression:
                     // only a real drawn frame after it may
-                    if(suppressGhost)ghostFrameMs=view.lastFrameMs; }
-                  view.poke(); }
-                if(had&&!compareOff) setOverlayAlpha(overlayWant());
+ }
+                  view.poke(); if(had&&!currentSurfaceDrawn)forceRebind(); /*round21 recreated surface static game: no frame, alpha 0.10 15s*/ }
+                if(had&&!compareOff){ if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);} else setOverlayAlpha(prevContentState==1&&hiddenFor==0?overlayWantNow():overlayWant()); } /*round50 repeated visible bypassed stale-age check*/ /*panel auto-close/bubble drag while hidden left captured ghost on static return*/
                 else { // Game only just became visible and nothing drawn
                   // yet: the watchdog may be due in a fraction of a
                   // second (it re-armed every 6s while hidden) and would
                   // kill the session as the game opens. Grant it the
                   // same fresh window as at start.
-                  mainH.removeCallbacks(watchdog);
-                  mainH.postDelayed(watchdog,45000); } } }); }};
+                  setOverlayAlpha(overlayWant()); /*round36 visible pre-first-frame sat alpha 0.02 until stale tick + escalation restart: exact nothing-changed window*/
+                  if(prevContentState==0||hiddenFor>2000){mainH.removeCallbacks(watchdog); /*round42 flap re-armed watchdog forever*/ /*round37 first-ever visible prev0 did not rearm: enter game t44 toast t45 inside game*/ /*round36 repeated visible callbacks deferred watchdog forever*/
+                  lastWatchdogMs=System.currentTimeMillis();mainH.postDelayed(watchdog,45000);} } } }); }}; /*round44 stamp re-arm*/
         // Registered BEFORE createVirtualDisplay (required on Android
         // 14+, else it throws) and explicitly on the main handler: a
         // null handler means "calling thread's looper", which is only
@@ -865,13 +970,13 @@ public class CaptureService extends Service {
         if(wm==null||wm.getDefaultDisplay()==null) return failStart("ما كدر يفتح نافذة التحسين، جرّب مرة ثانية");
         DisplayMetrics dm=new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(dm); dens=Math.max(1f,dm.density);
         if(dm.widthPixels<=0||dm.heightPixels<=0) return failStart("ما كدر يقرأ حجم الشاشة، جرّب مرة ثانية");
-        view=new EnhanceView(this,preset); view.dispW=dm.widthPixels; view.dispH=dm.heightPixels;
+        view=new EnhanceView(this,preset); view.probeGen=probeGen; /*round47 fresh view probeGen0 vs service>=1 rejected every probe after restart: black/offset sheet full-alpha forever*/ view.dispW=dm.widthPixels; view.dispH=dm.heightPixels;
         // thermal factor BEFORE addView/first frame: listener+initial read
         // used to land after bubble/panel setup, so a hot phone snapped
         // controls at HQ/full strength then sagged down visibly.
         try{ if(android.os.Build.VERSION.SDK_INT>=29){ android.os.PowerManager pm0=(android.os.PowerManager)getSystemService(POWER_SERVICE);
           if(pm0!=null){ int st0=pm0.getCurrentThermalStatus();
-            view.thermalFactor=st0>=4?0f:st0==3?0.45f:st0==2?0.65f:st0==1?0.85f:1f; } } }catch(Throwable ignored){}
+            view.thermalFactor=st0>=4?0f:st0==3?0.50f:st0==2?0.72f:st0==1?0.92f:1f; } } }catch(Throwable ignored){}
         // Saved capture scale up front: the slider that normally applies
         // it now lives in the deferred panel build, and creating the
         // VirtualDisplay at 100% then resizing to 75% a beat later was a
@@ -882,9 +987,13 @@ public class CaptureService extends Service {
         // panel built 60ms later.
         {android.content.SharedPreferences sp0=getSharedPreferences("aigfx",MODE_PRIVATE);
          if(!prefBool(sp0,"capScaleV2",false)){sp0.edit().putBoolean("capScaleV2",true)
-            .putInt("دقة التحسين (أقل=أخف/أبرد)",75).apply();}}
+            .putInt("دقة التحسين (أقل=أخف/أبرد)",75).apply();}
+         if(!prefBool(sp0,"visibleV19",false)){android.content.SharedPreferences.Editor ed0=sp0.edit().putBoolean("visibleV19",true);
+            if(prefInt(sp0,"دقة التحسين (أقل=أخف/أبرد)",75)<=75)ed0.putInt("دقة التحسين (أقل=أخف/أبرد)",85); /*75% capture: overlay 75% weight, zero energy above 0.75 Nyquist, net softer than game = nothing changed; 85% +28% pixels*/
+            if(prefInt(sp0,"Denoise (تنظيف ضجيج)",100)>=100)ed0.putInt("Denoise (تنظيف ضجيج)",70);
+            ed0.apply();}}
         view.captureScale=Math.max(0.4f,Math.min(1f,
-            prefInt(getSharedPreferences("aigfx",MODE_PRIVATE),"دقة التحسين (أقل=أخف/أبرد)",75)/100f));
+            prefInt(getSharedPreferences("aigfx",MODE_PRIVATE),"دقة التحسين (أقل=أخف/أبرد)",85)/100f));
         // Every other saved control up front for the same reason: the
         // sliders/toggles that apply them live in the deferred panel
         // build, so the first frames ran at EnhanceView defaults and
@@ -895,11 +1004,17 @@ public class CaptureService extends Service {
         // saved values. Same labels/defaults/clamps as slider()/toggle()
         // below; panel construction re-applies identical values.
         {android.content.SharedPreferences sp=getSharedPreferences("aigfx",MODE_PRIVATE);
+         if(!prefBool(sp,"visibleV18",false)){ // v17 stronger defaults never reached saved low sliders: floor once, his later choices win
+            android.content.SharedPreferences.Editor ed=sp.edit().putBoolean("visibleV18",true);
+            for(String k:new String[]{"قوة التحسين","قوة الانعكاسات","Structure Intensity (تفاصيل)","Tone Intensity (إضاءة/ألوان)"})
+                if(prefInt(sp,k,100)<100)ed.putInt(k,100);
+            if(prefInt(sp,"ثبات الصورة (ضد الوميض)",55)<55)ed.putInt("ثبات الصورة (ضد الوميض)",55);
+            ed.apply();}
          view.strength=Math.max(0,Math.min(200,prefInt(sp,"قوة التحسين",100)))/100f;
          view.refl=Math.max(0,Math.min(200,prefInt(sp,"قوة الانعكاسات",100)))/100f;
          view.structure=Math.max(0,Math.min(200,prefInt(sp,"Structure Intensity (تفاصيل)",100)))/100f;
          view.tone=Math.max(0,Math.min(200,prefInt(sp,"Tone Intensity (إضاءة/ألوان)",100)))/100f;
-         view.denoise=Math.max(0,Math.min(100,prefInt(sp,"Denoise (تنظيف ضجيج)",100)))/100f;
+         view.denoise=Math.max(0,Math.min(100,prefInt(sp,"Denoise (تنظيف ضجيج)",70)))/100f;
          view.temporal=Math.max(0,Math.min(100,prefInt(sp,"ثبات الصورة (ضد الوميض)",55)))/100f;
          view.aiDetail=0f; // forceInit in panel: model not bundled
          view.depthAmt=Math.max(0,Math.min(100,prefInt(sp,"ضباب تقريبي (مو MiDaS بعد)",0)))/100f;
@@ -910,14 +1025,14 @@ public class CaptureService extends Service {
         // FLAG_SECURE: overlay excluded from capture -> no feedback loop
         capW=dispW=dm.widthPixels;capH=dispH=dm.heightPixels;
         capDpi=Math.max(120,dm.densityDpi); // 0 dpi makes createVirtualDisplay throw
-        overlayAlpha=0.75f;
+        overlayAlpha=android.os.Build.VERSION.SDK_INT>=31?0.35f:0.75f; /*round19 fail-closed until cap read succeeds: failed read left 0.75 over lower device cap, game touches dropped*/
         if(android.os.Build.VERSION.SDK_INT>=31){try{android.hardware.input.InputManager im=(android.hardware.input.InputManager)getSystemService(INPUT_SERVICE);
           // No 0.35 floor: on a device whose maximum obscuring opacity
           // is below 0.36, flooring at 0.35 puts the not-touchable
           // overlay OVER the cap and Android 12+ drops every game touch
           // passing through it (game looks frozen, presses dead). A
           // fainter enhancement that lets touches through beats that.
-          if(im!=null)overlayAlpha=Math.max(0f,Math.min(0.79f,im.getMaximumObscuringOpacityForTouch()-0.01f));}catch(Throwable ignored){}}
+          if(im!=null){float capRaw=im.getMaximumObscuringOpacityForTouch(); if(Float.isFinite(capRaw))overlayAlpha=Math.max(0f,Math.min(0.75f,capRaw-0.01f));}}catch(Throwable ignored){}} /*round52 NaN cap kept fail-closed 0.35*/
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(dm.widthPixels,dm.heightPixels,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
@@ -939,10 +1054,10 @@ public class CaptureService extends Service {
         // alpha-raise path was gated on drawnFrame. Start at target
         // alpha instead: EnhanceView fail-open clears TRANSPARENT until
         // the first captured frame, so no black sheet can show.
-        p.alpha=Math.max(overlayAlpha,0.02f); viewParams=p; overlayUp=p.alpha>0.01f;
+        view.overlayAlpha=overlayAlpha; p.alpha=overlayAlpha<=0.02f?overlayAlpha:Math.min(overlayAlpha,0.10f); /*round20 initial window pre-EGL-proof: 0.10 until alpha config/first frame, stale tick raises; floor must not exceed device obscuring cap*/ viewParams=p; overlayUp=p.alpha>0.01f;
         if(android.os.Build.VERSION.SDK_INT>=28)
             p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        view.surfaceFail=()->failCapture(myView,gen); // producer creation failed after retries: honest fast stop, not zombie bubble
+        view.surfaceFail=()->failCapture(myView,gen); view.surfaceGone=()->mainH.post(()->{if(view==myView&&!destroyed&&!stopping){boolean wasDrawn=currentSurfaceDrawn;currentSurfaceDrawn=false;if(wasDrawn){surfaceReadyMs=System.currentTimeMillis();surfaceRecoveryTried=false;} /*round54 destroy flapping refreshed 45s bound forever, alpha cap 0.10/0.35 zombie*/reconcileRenderHidden();setOverlayAlpha(overlayWant());}}); /*round51 surface destruction invisible: sticky drawn, full alpha over undefined buffer, heartbeat stop*/ // producer creation failed after retries: honest fast stop, not zombie bubble
         view.setSurfaceReady(surface->{ // GL thread: snapshot + post only.
             // createVirtualDisplay/setSurface are binder calls; running
             // them here stalled the GL thread (first frame), and running
@@ -951,11 +1066,13 @@ public class CaptureService extends Service {
             MediaProjection mp; VirtualDisplay existing; boolean create=false;
             synchronized(CaptureService.this){
                 if(view!=myView||destroyed||stopping||proj==null||surface==null||!surface.isValid()) return;
+                if(surface!=boundSurface){if(currentSurfaceDrawn){surfaceReadyMs=System.currentTimeMillis();surfaceRecoveryTried=false;surfaceExtends=0;}else if(surfaceExtends<2){surfaceExtends++;surfaceReadyMs=System.currentTimeMillis();surfaceRecoveryTried=false;} /*round44 second recreation near deadline killed 1s-old surface; capped extensions vs flap*/ currentSurfaceDrawn=false;} /*round32 flapping surfaces reset 15/45s recovery deadlines forever*/ /*recreated GL surface must re-prove a drawn frame; drawnFrame alone was sticky zombie*/
                 mp=proj; existing=vd;
                 if(existing==null){
                     // one VD per projection: second create throws on Android 14+
                     if(vdCreating&&vdCreatingGen==gen){pendingSurface=surface;pendingGen=gen;return;}
                     vdCreating=true; vdCreatingGen=gen; create=true; } }
+            if(!drawnFrame&&!myView.eglAlphaOk)mainH.post(()->{if(view==myView&&!drawnFrame&&!myView.eglAlphaOk)setOverlayAlpha(Math.max(overlayWant()>0f?Math.min(0.10f,overlayAlpha):0f,Math.min(0.02f,overlayAlpha))); /*round28 surface-ready re-raised deliberate hide*/}); /*round24 visible EGL-alpha0 flash black sheet up to 1s*/ else if(drawnFrame)mainH.post(()->{if(view==myView&&drawnFrame&&!currentSurfaceDrawn)setOverlayAlpha(overlayWant());}); /*round50 drawn recreate kept full alpha over undefined buffer until stale tick; recreated-surface cap applies now*/
             android.os.Handler h=captureWorker();
             if(h==null){ synchronized(CaptureService.this){
                     if(create&&vdCreatingGen==gen)vdCreating=false; } return; }
@@ -965,12 +1082,12 @@ public class CaptureService extends Service {
                 // falls back to the view's latest cached surface, and a
                 // total failure stops the session instead of zombifying.
                 if(vd==existing&&view==myView&&proj==mp&&gen==sessionGen
-                        &&!destroyed&&!stopping
+                        &&!destroyed&&!stopping&&surface!=boundSurface
                         &&!bindSurface(existing,surface,myView))
                     failCapture(myView,gen); });
                 return; }
             boolean posted=h.post(()->{
-                VirtualDisplay created=null; Throwable err=null;
+                VirtualDisplay created=null; Throwable err=null; android.view.Surface usedSurface=surface;
                 int[] cs=captureSize(); int dpi=captureDpi();
                 try{ // AUTO_MIRROR only: no PUBLIC (would expose the
                     // display to other apps) and no OWN_CONTENT_ONLY /
@@ -986,7 +1103,7 @@ public class CaptureService extends Service {
                     if(alt==null||alt==surface||!alt.isValid())alt=myView.cachedSurface;
                     if(alt!=null&&alt!=surface&&alt.isValid()){
                         try{ created=mp.createVirtualDisplay("aigfx",cs[0],cs[1],dpi,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,alt,null,null); err=null; }
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,alt,null,null); err=null; usedSurface=alt; }
                         catch(Throwable e){ err=e; } } }
                 if(created==null){ synchronized(CaptureService.this){
                         if(vdCreatingGen==gen)vdCreating=false;
@@ -994,9 +1111,8 @@ public class CaptureService extends Service {
                     android.util.Log.e("aigfx","virtual display failed",err);
                     // Not silent: bubble vanishing with no message read
                     // as a crash. Same wording as failCapture.
-                    mainH.post(()->{if(view==myView&&gen==sessionGen&&!destroyed&&!stopping){
-                        try{Toast.makeText(this,"انقطعت صورة الالتقاط، شغّل التحسين مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}
-                        stopSession(); }});
+                    mainH.postDelayed(()->{if(view==myView&&gen==sessionGen&&!destroyed&&!stopping&&vd==null&&vdFailed)myView.renotifySurface();},1000);
+                    scheduleFailStopOnce(myView,gen); /*round45*/ /*round20 same bounded recheck as failCapture*/
                     return; }
                 boolean keep; android.view.Surface pend;
                 synchronized(CaptureService.this){
@@ -1008,7 +1124,7 @@ public class CaptureService extends Service {
                         // record creation size so the panel slider's first
                         // resizeCapture does not redundantly vd.resize to
                         // the size the VD already has
-                        lastCapW=cs[0];lastCapH=cs[1];lastCapDpi=dpi; if(myView!=null)myView.actualCapW=cs[0]; } }
+                        lastCapW=cs[0];lastCapH=cs[1];lastCapDpi=dpi; boundSurface=usedSurface; vdFailed=false;failToken++;failStopToken=0; if(myView!=null)myView.actualCapW=cs[0]; } }
                 if(!keep){ // session stopped/restarted during creation
                     try{created.release();}catch(Throwable ignored){} return; }
                 // pend is a newer GL surface that arrived during creation;
@@ -1016,7 +1132,7 @@ public class CaptureService extends Service {
                 // released. bindSurface falls back to the latest cached
                 // surface, and failure here is fatal (see failCapture),
                 // never a silent zombie feeding a dead SurfaceTexture.
-                if(pend!=null&&pend!=surface&&!bindSurface(created,pend,myView)){
+                if(pend!=null&&pend!=usedSurface&&!bindSurface(created,pend,myView)){
                     failCapture(myView,gen); return; }
                 // Scale/content may have changed while creating (the
                 // resizeCapture for it saw vd==null and was lost).
@@ -1032,7 +1148,7 @@ public class CaptureService extends Service {
         // separate window (combined obscuring opacity drops game touches).
         view.setFpsListener(f->{ // GL thread
             if(view!=myView||destroyed||stopping) return;
-            boolean first=!drawnFrame; drawnFrame=true;
+            boolean first=!drawnFrame; if(f>=0){drawnFrame=true; currentSurfaceDrawn=true; surfaceExtends=0; synchronized(CaptureService.this){if(f==0||myView.lastFrameMs>failRescueMs)failRescues=0;} /*round51 stale FPS report replenished rescue budget without post-rescue frame*/ /*round50 unsync reset lost vs worker increment*/ /*round49 drawn frame proves rescue*/} /*f=-1 hidden-alive sentinel: capture flowing != enhancement drawn; it lifted alpha floor/watchdog*/
             long nowMs=System.currentTimeMillis();
             // Throttle main-thread posts, but never throttle away the
             // overlay-alpha restore: after a stale/hidden gap the game
@@ -1044,7 +1160,7 @@ public class CaptureService extends Service {
                visible again; without this the overlay stayed alpha 0
                forever and the hidden caps stopped a healthy session. */
             boolean frameProven=contentState==2&&f>0;
-            boolean needAlpha=frameProven||(!overlayUp&&overlayAlpha>0.01f&&contentState!=2&&!compareOff&&!strengthOff()&&!blackCapture&&!misaligned&&!suppressGhost&&myView.thermalFactor>0f); // ghost suppression: overlayWant is 0, posting alpha updates at 4/s was pure main-thread wakeups in-game // alpha cap ~0: needAlpha could never clear, flooding main per frame
+            boolean needAlpha=f==0||!currentSurfaceDrawn||frameProven|| /*round40 recreated surface alpha0.10 restore waited stale tick*/(!overlayUp&&overlayAlpha>0.01f&&contentState!=2&&(!probeFreshNeeded||nowMs>=probeFreshDeadlineMs)&&!compareOff&&!strengthOff()&&!blackCapture&&!misaligned&&!suppressGhost&&myView.thermalFactor>0f); // ghost suppression: overlayWant is 0, posting alpha updates at 4/s was pure main-thread wakeups in-game // alpha cap ~0: needAlpha could never clear, flooding main per frame
             // needAlpha bypasses the unchanged-value skip, not all
             // throttling: if the alpha updateViewLayout keeps failing
             // (window rejected by the OEM), overlayUp never sets and
@@ -1054,30 +1170,33 @@ public class CaptureService extends Service {
             // 250ms spacing still restores promptly after a stale/
             // hidden gap (last post is then seconds old, so the first
             // restore post is immediate) and caps the failure flood.
-            if(!first&&nowMs-lastFpsPostMs<(needAlpha?250:500))return;
+            if(!first&&f!=0&&nowMs-lastFpsPostMs<(needAlpha?250:500))return; /*round41 recreated-surface f=0 sentinel throttled away, alpha0.10 up to ~1s*/
             if(!first&&!needAlpha&&f==lastFpsVal)return;
             lastFpsPostMs=nowMs;
             mainH.post(()->{
-            if(destroyed||stopping||view!=myView) return;
+            if(destroyed||stopping||view!=myView) return; if(f>=0)surfaceRecoveryTried=false; /*round35 f=-1 hidden-alive posts reset flag 1/s: forceRebind loop, 45s stop unreachable, alpha 0.10 zombie*/
             // First drawn frame too: excluding it left the bubble at
             // plain "AI" for ~0.5-1s (throttle + unchanged-value skip)
             // after enhancement was already up, reading as half-started.
-            if(bubble!=null&&f>0&&f!=lastFpsVal){lastFpsVal=f;if(myView.thermalFactor>0f)bubble.setText("AI\n"+f);} // f==0 is the first-drawn sentinel, not 0 FPS
-            if(suppressGhost&&myView.lastFrameMs>ghostFrameMs)
+            if(bubble!=null&&f>0&&f!=lastFpsVal){lastFpsVal=f;if(myView.thermalFactor>0f&&!myView.renderHidden)bubble.setText("AI\n"+f);} // f==0 is the first-drawn sentinel, not 0 FPS
+            else if(bubble!=null&&f==0&&first&&myView.thermalFactor>0f&&!myView.renderHidden&&contentState!=2)bubble.setText("AI\n•"); /*round34 dot signalled working while black/misalign-hidden alpha0*/ /*static first frame: plain AI forever read as not started*/
+            if(f==0&&!first){if(!blackCapture)blackCount=Math.max(blackCount,1);if(!misaligned)misalignCount=Math.max(misalignCount,2);} /*round42 bind recovery unprimed dark/offset sheet 2-3s*/ if(suppressGhost&&myView.lastFrameMs>ghostFrameMs&&System.currentTimeMillis()-ghostSinceMs>=400) /*round51*/
                 suppressGhost=false;
-            if(frameProven&&contentState==2&&(hiddenSinceMs==0||System.currentTimeMillis()-hiddenSinceMs>2000)){contentState=1;hiddenSinceMs=0;hiddenToastShown=false;watchdogTries=0;} // f is a >=1s window: one queued pre-hide frame resurrecting frozen sheet over launcher for up to 180s; lost-callback return after real absence still recovers on later reports
+            if(first&&f>=0&&uiMovedWhileHidden&&contentState!=2){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);} /*round38*/
+            if(frameProven&&contentState==2&&(hiddenSinceMs==0||System.currentTimeMillis()-hiddenSinceMs>2000)){long hiddenFor=hiddenSinceMs>0?System.currentTimeMillis()-hiddenSinceMs:0;contentState=1;reconcileRenderHidden();hiddenSinceMs=0;hiddenToastShown=false;watchdogTries=0;visibleSinceMs=System.currentTimeMillis();if(drawnFrame&&hiddenFor>2000)needFreshProbe();if(drawnFrame)grantPreview(60000);if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}} /*lost-callback return bypassed ghost/probe: captured panel ghost + stale black sheet*/ // f is a >=1s window: one queued pre-hide frame resurrecting frozen sheet over launcher for up to 180s; lost-callback return after real absence still recovers on later reports
             if(contentState!=2&&!compareOff) setOverlayAlpha(overlayWant()); }); });
         view.probeL=s->{ if(view!=myView||destroyed||stopping)return;
             mainH.post(()->{ if(view==myView&&!destroyed&&!stopping)onProbe(s); }); };
+        resizeCapture(); reconcileRenderHidden(); /*round23 holder size/renderHidden after addView raced GL surface creation: full-res surface then shrink, direct-copy frames at strength0/thermal*/
         try{ wm.addView(view,p); }
         catch(Throwable e){ android.util.Log.e("aigfx","overlay window rejected",e);
             return failStart("ما كدر يعرض التحسين فوق اللعبة — فعّل «عرض النوافذ المنبثقة أثناء التشغيل في الخلفية» من إعدادات التطبيق"); }
-        resizeCapture(); // holder fixed size at capture res from the start;
-        // vd is still null here, creation reads captureSize() itself
+        // holder fixed size set pre-addView above; vd still null here,
+        // creation reads captureSize() itself
         // 12s, not 6: single-app flow needs time to open the game after
         // the consent dialog. EnhanceView reports the first drawn frame
         // immediately, so no extra lag allowance is needed here.
-        mainH.postDelayed(watchdog,45000); mainH.postDelayed(staleCheck,1000);
+        lastWatchdogMs=System.currentTimeMillis();mainH.postDelayed(watchdog,45000); mainH.postDelayed(staleCheck,1000); /*round44 stamp*/
 
         // Floating bubble + control panel (Muhammad design)
         bubble=new Button(this); bubble.setText(view.thermalFactor<=0f?"AI\nحرارة":"AI"); bubble.setTextColor(Color.WHITE);
@@ -1140,14 +1259,14 @@ public class CaptureService extends Service {
         bubble.setOnClickListener(v->{if(stopping||destroyed)return;
             if(panelScroll!=null&&panelScroll.isAttachedToWindow()){
                 // impatient second tap queued during deferred build must not close the panel it just auto-opened
-                if(panelScroll.getVisibility()==android.view.View.VISIBLE&&System.currentTimeMillis()-panelAutoOpenMs<400)return;
+                if(panelScroll.getVisibility()==android.view.View.VISIBLE&&System.currentTimeMillis()-panelAutoOpenMs<100 /*round28 deliberate tap dead press*/)return;
                 setPanelVisible(panelScroll.getVisibility()!=android.view.View.VISIBLE); }
             else if(panelScroll!=null&&panelBuildTask!=null){
                 // panel window detached/suppressed: setPanelVisible would
                 // throw+rollback forever (dead press). Rebuild it.
                 try{if(wm!=null)wm.removeView(panelScroll);}catch(Throwable ignored){}
-                panelScroll=null;panelParams=null;panel=null;wetBar=null;qBtns=null;
-                compareSw=null;charSw=null;buildSw=null;plantSw=null;flushSliderPersists();sliderReg.clear();clearCompare(); /*compare must not silently keep enhancement off with no panel to turn it back*/
+                panelScroll=null;panelStatus=null;showBtn=null;panelParams=null;panel=null;wetBar=null;qBtns=null;clearPanelDragCount(); /*round54 detached rebuild leaked drag counter alpha0 60s*/
+                compareSw=null;charSw=null;buildSw=null;plantSw=null;flushSliderPersists();sliderReg.clear(); /*round51 detached rebuild silently cancelled compare; rebuilt switch restores it, clear only on build failure*/
                 panelBuilding=true;pendingPanelOpen=true;mainH.post(panelBuildTask); }
             else if(panelBuilding) pendingPanelOpen=true; // tap (never toggle-cancel: a second impatient tap must not read as dead)
                 // during the deferred build queues the open instead of
@@ -1168,7 +1287,7 @@ public class CaptureService extends Service {
         // touch listener below consumes raw touches, so this is the only
         // long-press path TalkBack can reach, and it must survive a
         // panel-build failure.
-        bubble.setOnLongClickListener(v->{ bubbleLongPress.run(); return true; });
+        bubble.setOnLongClickListener(v->{ bubbleDownMs=0; bubbleLongPress.run(); return true; });
         // Panel build is best-effort AND deferred: building ~60 views
         // synchronously here blocked the main thread before the bubble's
         // first draw/touch (black square, dead press, frozen game), and
@@ -1192,6 +1311,17 @@ public class CaptureService extends Service {
         hint.setText("اسحب العنوان لتحريك النافذة • ضغط طويل على فقاعة AI يوقف التحسين");
         hint.setTextColor(0xFF9AA7CC); hint.setTextSize(12); header.addView(hint);
         panel.addView(header);
+        panelStatus=new TextView(this); panelStatus.setTextColor(0xFF9FD8FF); panelStatus.setTextSize(12); panelStatus.setMinLines(2); /*round31 1Hz status relayout jumped panel height*/
+        panelStatus.setText("الحالة: جاري البدء…"); panel.addView(panelStatus);
+        showBtn=new Button(this); showBtn.setText("أنا داخل اللعبة — أظهر التحسين"); styleBtn(showBtn,0xFF123B2A,0xFF1D7F4A);
+        showBtn.setVisibility(android.view.View.GONE);
+        showBtn.setOnClickListener(v->{boolean blackDeadProbe=blackCapture&&view!=null&&view.probeFailed; boolean probeDead=view!=null&&view.probeFailed; if(contentState!=2&&!geometryMisaligned&&!misaligned&&!probeDead)return; if(probeDead&&!blackCapture&&contentState!=2&&!geometryMisaligned&&!misaligned){blackCapture=true;manualHidden=true;blackSinceMs=System.currentTimeMillis();reconcileRenderHidden();setOverlayAlpha(0f);try{Toast.makeText(this,"أخفيت طبقة التحسين — دوس الزر مرة ثانية حتى ترجع",Toast.LENGTH_SHORT).show();}catch(Throwable ignored){}return;} /*round54 dead probe black sheet no manual escape*/ if(blackDeadProbe){blackCapture=false;manualHidden=false;blackToastShown=false;blackCount=0;} /*round53 manual override, probe dead*/ if(geometryMisaligned||misaligned){geometryMisaligned=false;misaligned=false;misalignToastShown=false;geoOverrideW=contentW;geoOverrideH=contentH;} /*round40 probe-misalign recovery button was dead press / looped*/ /*round38 recovery looped: needFreshProbe->adopt re-tripped stale dims forever*/ /*round37 manual geometry recovery, probe re-decides*/ /*round24 stuck-hidden static scene: exact v16 symptom, manual recovery*/
+          contentState=1;hiddenSinceMs=0;hiddenToastShown=false;watchdogTries=0;visibleSinceMs=System.currentTimeMillis();
+          needFreshProbe();grantPreview(60000);reconcileRenderHidden();
+          if(view!=null)view.poke(); if(drawnFrame&&!currentSurfaceDrawn)forceRebind();
+          if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}else setOverlayAlpha(overlayWant());
+          showBtn.setVisibility(android.view.View.GONE);});
+        panel.addView(showBtn);
         // Stop/close at the TOP: buried after 11 sliders they were below the
         // fold in landscape, so a frozen-looking panel had no visible exit.
         {LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1211,8 +1341,7 @@ public class CaptureService extends Service {
           b.setOnClickListener(v->{if(view==null||stopping||destroyed||vdFailed)return;
             clearCompare(); // like applyPreset: else strength stays 0 under compare
             if(idx!=view.preset){view.preset=idx;view.wet=EnhanceView.PRESET[idx][5];} // re-tap same preset must not reset the wet slider (home path already guards this)
-            if(contentState!=2&&drawnFrame){view.lastFrameMs=System.currentTimeMillis();
-                if(suppressGhost)ghostFrameMs=view.lastFrameMs;
+            if(contentState!=2&&drawnFrame){grantPreview(30000);
                 if(!compareOff)setOverlayAlpha(overlayWant());} // no drawn frame yet: alpha over black surface = dark sheet staleCheck cannot hide
             view.poke();
             if(wetBar!=null)wetBar.setProgress(Math.round(view.wet*100));
@@ -1229,8 +1358,12 @@ public class CaptureService extends Service {
             if(!compareOff&&(wasOff!=strengthOff())){ if(wasOff){needFreshProbe(); if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}} reconcileRenderHidden(); } })); // crossing 0 hides/shows the sheet; recovery needs a fresh probe like compare (black/misalign state went stale hidden)
         {android.content.SharedPreferences sp0=getSharedPreferences("aigfx",MODE_PRIVATE);
          if(!prefBool(sp0,"capScaleV2",false)){sp0.edit().putBoolean("capScaleV2",true)
-            .putInt("دقة التحسين (أقل=أخف/أبرد)",75).apply();}}
-        panel.addView(slider("دقة التحسين (أقل=أخف/أبرد)",75,40,100,v->{
+            .putInt("دقة التحسين (أقل=أخف/أبرد)",75).apply();}
+         if(!prefBool(sp0,"visibleV19",false)){android.content.SharedPreferences.Editor ed0=sp0.edit().putBoolean("visibleV19",true);
+            if(prefInt(sp0,"دقة التحسين (أقل=أخف/أبرد)",75)<=75)ed0.putInt("دقة التحسين (أقل=أخف/أبرد)",85); /*75% capture: overlay 75% weight, zero energy above 0.75 Nyquist, net softer than game = nothing changed; 85% +28% pixels*/
+            if(prefInt(sp0,"Denoise (تنظيف ضجيج)",100)>=100)ed0.putInt("Denoise (تنظيف ضجيج)",70);
+            ed0.apply();}}
+        panel.addView(slider("دقة التحسين (أقل=أخف/أبرد)",85,40,100,v->{
             view.captureScale=Math.max(0.4f,Math.min(1f,v/100f));
             if(!scaleInitDone){ scaleInitDone=true; resizeCapture(); }
             else { mainH.removeCallbacks(captureResizeDebounce);
@@ -1239,7 +1372,7 @@ public class CaptureService extends Service {
         panel.addView(slider("قوة الانعكاسات",100,200,v->view.refl=v/100f));
         panel.addView(slider("Structure Intensity (تفاصيل)",100,200,v->view.structure=v/100f));
         panel.addView(slider("Tone Intensity (إضاءة/ألوان)",100,200,v->view.tone=v/100f));
-        panel.addView(slider("Denoise (تنظيف ضجيج)",100,100,v->view.denoise=v/100f));
+        panel.addView(slider("Denoise (تنظيف ضجيج)",70,100,v->view.denoise=v/100f));
         panel.addView(slider("ثبات الصورة (ضد الوميض)",55,100,v->view.temporal=v/100f));
         // Wet is preset-owned at start (Silver Palace rain vs dry presets):
         // a saved wet from the previous session must not override the
@@ -1259,7 +1392,7 @@ public class CaptureService extends Service {
          for(AiModels.Spec s:AiModels.all())
              sb.append(AiModels.statusAr(s,AiModels.probe(s,assets,false,false))).append("\n");
          aiSt.setText(sb.toString().trim());panel.addView(aiSt);}catch(Throwable ignored){}
-        compareSw=toggle("مقارنة قبل/بعد (إطفاء التحسين)",v->{flushSliderPersists();boolean wasCompare=compareOff;compareOff=v;if(wasCompare&&!v)needFreshProbe(); // panel-build init v=false blanked enhancement ~0.8s for no reasonreconcileRenderHidden(); // immediate: stale tick lag left compare recovery absent ~1s / hidden entry burning passes
+        compareSw=toggle("مقارنة قبل/بعد (إطفاء التحسين)",v->{flushSliderPersists();boolean wasCompare=compareOff;compareOff=v;if(wasCompare&&!v){needFreshProbe();if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);}} /*round29 compare-off recovery raised alpha over captured ghost*/ // panel-build init v=false blanked enhancement ~0.8s for no reasonreconcileRenderHidden(); // immediate: stale tick lag left compare recovery absent ~1s / hidden entry burning passes
             // clamp + type-guard: the raw pref bypassed the slider's
             // 0..200 clamp, so a stale/corrupt value restored strength
             // far outside the UI range when compare was switched off
@@ -1294,6 +1427,7 @@ public class CaptureService extends Service {
           if(buildSw!=null)buildSw.setChecked(true);
           if(plantSw!=null)plantSw.setChecked(true);
           if(compareSw!=null)compareSw.setChecked(false);
+          if(view!=null){if(contentState!=2&&drawnFrame){grantPreview(30000);setOverlayAlpha(overlayWant());}view.poke();} /*already-default reset fired no listeners: stale-hidden sheet stayed invisible*/
           Toast.makeText(this,"رجعت القيم الافتراضية",Toast.LENGTH_SHORT).show();}); panel.addView(resetB);
         // LinearLayout children default to WRAP_CONTENT: sliders/buttons
         // would hug the start edge at their minimum width inside the panel.
@@ -1338,16 +1472,19 @@ public class CaptureService extends Service {
         // controls. The panel lives in a ScrollView, which intercepts
         // vertical moves and would scroll instead of dragging (sending us
         // ACTION_CANCEL): disallow intercept for the whole gesture.
-        class PanelDrag implements android.view.View.OnTouchListener{float dx,dy;int ix,iy;boolean moved; // separate instance per view: shared dx/ix made title+hint two-finger drag jump
+        class PanelDrag implements android.view.View.OnTouchListener{float dx,dy;int ix,iy;boolean moved;int pid=-1; /*round44 split-touch: header finger lift = POINTER_UP only, counter leaked alpha0 forever*/ // separate instance per view: shared dx/ix made title+hint two-finger drag jump
           public boolean onTouch(android.view.View v,MotionEvent e){
             int a=e.getActionMasked();
             if(a==MotionEvent.ACTION_DOWN){ // title/hint are rectangles: no bubble ellipse test here (corners scrolled instead of dragging)
-              dx=e.getRawX();dy=e.getRawY();moved=false;
+              dx=e.getRawX();dy=e.getRawY();moved=false;pid=e.getPointerId(0);
               if(panelParams==null) return false;
               ix=panelParams.x;iy=panelParams.y;
               if(panelScroll!=null)panelScroll.requestDisallowInterceptTouchEvent(true);
               return true;}
             if(a==MotionEvent.ACTION_POINTER_DOWN) return true; // keep dragging with finger 1
+            if(a==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(e.getActionIndex())==pid){
+              pid=-1; if(panelScroll!=null)panelScroll.requestDisallowInterceptTouchEvent(false);
+              if(moved){moved=false;if(panelDragCounted){panelDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);}if(drawnFrame&&contentState!=2)grantPreview(30000);suppressGhostAfterUiMove(true); /*round47 panel moved pre-first/hidden left ghost*/} return true;}
             if(a==MotionEvent.ACTION_POINTER_UP&&panelParams!=null){
               // Rebase onto the remaining finger: getRawX() switches to
               // it after the lift, and without rebasing the panel jumps
@@ -1358,7 +1495,7 @@ public class CaptureService extends Service {
                 dy=e.getRawY()+(e.getY(rem)-e.getY(0));
                 ix=panelParams.x;iy=panelParams.y; }
               return true;}
-            if(a==MotionEvent.ACTION_MOVE&&panelParams!=null&&panelScroll!=null){
+            if(a==MotionEvent.ACTION_MOVE&&pid>=0&&panelParams!=null&&panelScroll!=null){
               int nx=clampPanelX(ix-(int)(e.getRawX()-dx),panelParams.width);
               int ph=panelScroll.getHeight()>0?panelScroll.getHeight():panelMaxH;
               int ny=clampWinY(iy+(int)(e.getRawY()-dy),ph); // clamp by real height + system-bar margins
@@ -1367,11 +1504,11 @@ public class CaptureService extends Service {
               // claiming a position the window never reached, and the
               // >=2px diff check then suppressed every retry
               int ox=panelParams.x,oy=panelParams.y;panelParams.x=nx;panelParams.y=ny;
-              try{wm.updateViewLayout(panelScroll,panelParams);moved=true;}
+              try{wm.updateViewLayout(panelScroll,panelParams);if(!panelDragCounted){panelDragCounted=true;if(uiDragCount==0)uiDragSinceMs=System.currentTimeMillis();uiDragCount++;}moved=true; /*round48 re-count after expiry*/uiDragSinceMs=System.currentTimeMillis(); /*round45 long drag expiry ghost*/ /*round42*/if(!singleAppProven&&drawnFrame&&contentState!=2)setOverlayAlpha(0f); /*round41 captured panel ghost trail during drag*/}
               catch(Throwable ignored){panelParams.x=ox;panelParams.y=oy;}} return true;}
-            if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){
+            if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){ pid=-1;
               if(panelScroll!=null)panelScroll.requestDisallowInterceptTouchEvent(false);
-              if(moved){moved=false;/* panel still open: closing suppresses; suppressing now kills slider preview */} // whole-screen static scene: captured panel copy ghosted at old spot (bubble drag/close already suppressed)
+              if(moved){moved=false;if(panelDragCounted){panelDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);}if(drawnFrame&&contentState!=2)grantPreview(30000);suppressGhostAfterUiMove(true); /*round47 panel moved pre-first/hidden left ghost*/ /*round42*/ /*round28 panel drag ghost*/ /*round26 panel drag end static stale*/} // whole-screen static scene: captured panel copy ghosted at old spot (bubble drag/close already suppressed)
               return true;}
             return false;}};
         header.setOnTouchListener(new PanelDrag());
@@ -1387,7 +1524,7 @@ public class CaptureService extends Service {
             panelBuilding=false;pendingPanelOpen=false;
             android.util.Log.e("aigfx","panel build failed, bubble-only",panelErr);
             try{if(panelScroll!=null&&wm!=null)wm.removeView(panelScroll);}catch(Throwable ignored){}
-            panelScroll=null;panelParams=null;panel=null;wetBar=null;qBtns=null;compareSw=null;charSw=null;buildSw=null;plantSw=null;flushSliderPersists();sliderReg.clear();clearCompare();
+            panelScroll=null;panelStatus=null;showBtn=null;panelParams=null;panel=null;wetBar=null;qBtns=null;compareSw=null;charSw=null;buildSw=null;plantSw=null;flushSliderPersists();sliderReg.clear();clearCompare();
             if(gen==sessionGen&&!destroyed&&!stopping)
               try{Toast.makeText(this,"نافذة الخيارات ما فتحت — فعّل «عرض النوافذ المنبثقة أثناء التشغيل في الخلفية» والتشغيل التلقائي من إعدادات التطبيق، بعدين دوس فقاعة AI. ضغط طويل يوقف التحسين",Toast.LENGTH_LONG).show();}catch(Throwable ignored){} } };
         mainH.postDelayed(panelBuildTask,60);
@@ -1411,7 +1548,7 @@ public class CaptureService extends Service {
               if(nx*nx+ny*ny>1.0){downInside=false;return true;} // corner: consume, else Button consumes DOWN and stale dx/downEvent make MOVE jump / UP long-press-stop
               downInside=true;
               dx=e.getRawX();dy=e.getRawY();ix=sx=bp.x;iy=sy=bp.y;
-              downEvent=e.getEventTime();maxDist=0;dragging=false;longCancelled=false;
+              downEvent=e.getEventTime();bubbleDownMs=android.os.SystemClock.uptimeMillis();maxDist=0;dragging=false;longCancelled=false;
               v.setPressed(true); // pressed oval variant = press registered
               mainH.removeCallbacks(bubbleLongPress);
               mainH.postDelayed(bubbleLongPress,600); return true;}
@@ -1433,7 +1570,7 @@ public class CaptureService extends Service {
               if(dist>maxDist)maxDist=dist;
               if(dist>=holdSlop&&!longCancelled){
                 longCancelled=true;mainH.removeCallbacks(bubbleLongPress); }
-              if(dist>=holdSlop) dragging=true; // visual drag starts early
+              if(dist>=holdSlop){dragging=true;uiDragSinceMs=System.currentTimeMillis();if(!bubbleDragCounted){bubbleDragCounted=true;if(uiDragCount==0)uiDragSinceMs=System.currentTimeMillis();uiDragCount++;}} /*round42*/ // visual drag starts early
               // Tap eligibility uses the larger slop, NOT dragging: the
               // old code set moved=true as soon as the visual drag
               // started (~12dp), so ordinary finger roll during a tap
@@ -1448,16 +1585,14 @@ public class CaptureService extends Service {
               // update otherwise saved a bubble position the window
               // never reached and suppressed retries via the diff check
               try{if(wm==null)throw new IllegalStateException("no wm");
-                  wm.updateViewLayout(v,bp);}
+                  wm.updateViewLayout(v,bp);if(!singleAppProven&&drawnFrame&&contentState!=2)setOverlayAlpha(0f); /*round41 captured bubble ghost crescent during drag*/}
               catch(Throwable ignored){bp.x=ox;bp.y=oy;}}} return true;}
             if(a==MotionEvent.ACTION_CANCEL){
               downInside=false;
               v.setPressed(false); saveBubblePos(bp);
-              mainH.removeCallbacks(bubbleLongPress);
-              if(dragging&&!stopping&&!destroyed&&(bp.x!=sx||bp.y!=sy)
-                  &&(panelScroll==null||panelScroll.getVisibility()
-                      !=android.view.View.VISIBLE))
-                  suppressGhostAfterUiMove(false);
+              mainH.removeCallbacks(bubbleLongPress); if(bubbleDragCounted){bubbleDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);} /*round43 duplicate cancel decrement removed*/
+              if(dragging&&!stopping&&!destroyed) /*round46 tap-roll 32-58px displaced bubble ghost; round42 out-and-back*/ /*round28 bubble ghost even panel open*/
+                  {if(drawnFrame&&contentState!=2)grantPreview(30000); suppressGhostAfterUiMove(false);} else if(dragging&&drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant()); /*round41 drag alpha0 restore*/
               return true;}
             if(a==MotionEvent.ACTION_UP){
               downInside=false;
@@ -1467,14 +1602,13 @@ public class CaptureService extends Service {
                   try{if(wm!=null)wm.updateViewLayout(v,bp);}catch(Throwable ignored){bp.x=ox;bp.y=oy;} }
               saveBubblePos(bp);
               mainH.removeCallbacks(bubbleLongPress);
+              if(bubbleDragCounted){bubbleDragCounted=false;uiDragCount=Math.max(0,uiDragCount-1);} /*round43 P0: UP never decremented drag counter, one drag/tap-roll killed enhancement forever (alpha0, whole-screen never proven)*/
               // Dragged bubble on a static whole-screen scene: its
               // captured copy still sits at the old spot in the overlay
               // frame. Suppress until a new frame (panel open keeps
               // preview instead; closing it suppresses then).
-              if(dragging&&!stopping&&!destroyed&&(bp.x!=sx||bp.y!=sy)
-                  &&(panelScroll==null||panelScroll.getVisibility()
-                      !=android.view.View.VISIBLE))
-                  suppressGhostAfterUiMove(false);
+              if(dragging&&!stopping&&!destroyed) /*round46 tap-roll 32-58px displaced bubble ghost; round42 out-and-back*/ /*round34 UP missed round28 CANCEL fix: ghost survived panel-open drag*/
+                  {if(drawnFrame&&contentState!=2)grantPreview(30000); suppressGhostAfterUiMove(false);} else if(dragging&&drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant()); /*round41*/
               if(maxDist<slop&&!stopping&&!destroyed){
                 // Held >=600ms with no movement already fired the timer
                 // above; this is only its main-thread-busy fallback.
@@ -1484,8 +1618,7 @@ public class CaptureService extends Service {
                 // holdSlop and tap slop) falls through to a normal
                 // click, which opens the panel with its stop button —
                 // never a dead press.
-                if(e.getEventTime()-downEvent>=600&&!longCancelled)
-                    bubbleLongPress.run();
+                if(e.getEventTime()-downEvent>=600&&!longCancelled){bubbleDownMs=0; /*event-time verified hold: bypass overdue-timer guard*/ bubbleLongPress.run();}
                 else v.performClick(); } }
             return true;}});
         // rotation / resize: follow display size, resize capture + overlay.
@@ -1570,7 +1703,7 @@ public class CaptureService extends Service {
                 if(panelScroll!=null&&panelBuildTask!=null&&!panelBuilding){
                   boolean wasOpen=panelScroll.getVisibility()==android.view.View.VISIBLE;
                   try{if(wm!=null)wm.removeView(panelScroll);}catch(Throwable ignored){}
-                  panelScroll=null;panelParams=null;panel=null;wetBar=null;qBtns=null;
+                  panelScroll=null;panelStatus=null;showBtn=null;panelParams=null;panel=null;wetBar=null;qBtns=null;clearPanelDragCount(); /*round54 density rebuild leaked drag counter*/
                   compareSw=null;charSw=null;buildSw=null;plantSw=null;
                   flushSliderPersists();sliderReg.clear();
                   panelBuilding=true;pendingPanelOpen=wasOpen;
@@ -1595,12 +1728,12 @@ public class CaptureService extends Service {
         // running all three passes at LQ indefinitely.
         try{ if(android.os.Build.VERSION.SDK_INT>=29){
           android.os.PowerManager pm=(android.os.PowerManager)getSystemService(POWER_SERVICE);
-          if(pm!=null){ thermL=status->{ float f=status>=4?0f:status==3?0.45f:status==2?0.65f:status==1?0.85f:1f;
+          if(pm!=null){ thermL=status->{ float f=status>=4?0f:status==3?0.50f:status==2?0.72f:status==1?0.92f:1f;
               // identity: a queued callback from a previous session must
               // not overwrite this session's freshly-read thermal factor
               if(gen==sessionGen&&view==myView){float old=myView.thermalFactor;myView.thermalFactor=f;
                 if((old<=0f)!=(f<=0f)) mainH.post(()->{ if(gen==sessionGen&&view==myView&&!destroyed&&!stopping){
-                  if(myView.thermalFactor>0f){needFreshProbe(); if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);} if(drawnFrame){myView.lastFrameMs=System.currentTimeMillis(); if(suppressGhost)ghostFrameMs=myView.lastFrameMs;}} // recovery on a static scene re-hid within 1s (stale age) right after the recovery toast
+                  if(myView.thermalFactor>0f){needFreshProbe(); if(uiMovedWhileHidden){uiMovedWhileHidden=false;suppressGhostAfterUiMove(false);} if(drawnFrame)grantPreview(60000);} // recovery on a static scene re-hid within 1s (stale age) right after the recovery toast
                   reconcileRenderHidden();
                   if(drawnFrame&&contentState!=2)setOverlayAlpha(overlayWant());
                   // Thermal cut/recovery was fully silent: enhancement
@@ -1611,7 +1744,7 @@ public class CaptureService extends Service {
                       ?"الهاتف حار هواي — انوقف التحسين مؤقتاً حتى يبرد"
                       :"برد الهاتف — رجع التحسين",Toast.LENGTH_LONG).show();}}catch(Throwable ignored){} // boundary flapping 3<->4 spammed toasts
                   lastFpsVal=-1; if(bubble!=null)bubble.setText(myView.thermalFactor<=0f?"AI\nحرارة":"AI");
-                  myView.poke(); }}); } };
+                  myView.poke(); }}); else if(old!=f)myView.poke(); /*round51 MODERATE/SEVERE stale on static frame until motion*/ } };
             pm.addThermalStatusListener(thermL);
             // Separate try: if reading the initial status throws, the
             // listener is still registered; nulling thermL here would
@@ -1650,7 +1783,7 @@ public class CaptureService extends Service {
         // only on success so a throwing call is retried next time.
         final EnhanceView v=view;
         if(v!=null){ Runnable applyHolder=()->{ if(view==v&&!destroyed&&!stopping){
-            int[] cs=captureSize();
+            int[] cs=captureSize(); v.setCaptureBufferSize(cs[0],cs[1]); // producer buffer geometry must follow VD/holder on rotation/scale/content resize
             if(cs[0]!=lastHolderW||cs[1]!=lastHolderH){
                 try{v.getHolder().setFixedSize(cs[0],cs[1]);
                     lastHolderW=cs[0];lastHolderH=cs[1];}
@@ -1715,8 +1848,7 @@ public class CaptureService extends Service {
             // re-hid within 1s and slider preview stayed dead. Interaction
             // while panel open grants a fresh preview window.
             if(panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE
-                &&contentState!=2&&drawnFrame){view.lastFrameMs=System.currentTimeMillis();
-                if(suppressGhost)ghostFrameMs=view.lastFrameMs; // artificial stamp, not a new frame
+                &&contentState!=2&&drawnFrame){grantPreview(15000);
                 if(!compareOff)setOverlayAlpha(overlayWant());}
             view.poke();}}; safe.accept(saved);
         TextView t=new TextView(this);t.setText(label+"  "+saved+"%");t.setTextColor(Color.WHITE);
@@ -1758,8 +1890,7 @@ public class CaptureService extends Service {
         boolean init=label.startsWith("مقارنة")?compareOff:prefBool(sp,label,true); // rebuilt panel preserves compare state
         java.util.function.Consumer<Boolean> safe=v->{if(view!=null&&!stopping){cb.accept(v);
             if(panelScroll!=null&&panelScroll.getVisibility()==android.view.View.VISIBLE
-                &&contentState!=2&&drawnFrame){view.lastFrameMs=System.currentTimeMillis();
-                if(suppressGhost)ghostFrameMs=view.lastFrameMs;
+                &&contentState!=2&&drawnFrame){grantPreview(15000);
                 if(!compareOff)setOverlayAlpha(overlayWant());}
             view.poke();}};
         sw.setChecked(init); safe.accept(init);
@@ -1779,10 +1910,10 @@ public class CaptureService extends Service {
             mainH.removeCallbacks((Runnable)r[5]);
             try{((Runnable)r[5]).run();}catch(Throwable ignored){} }
         saveBubblePos(); // long-press stop mid-drag never saw ACTION_UP
-        sessionGen++; contentState=0; singleAppProven=false; contentW=contentH=0; overlayUp=false; synchronized(this){pendingSurface=null;pendingGen=-1;} // pair read/written under lock elsewhere; torn pair possible
-        blackCapture=misaligned=blackToastShown=misalignToastShown=false;
-        blackCount=misalignCount=alignCount=0;
-        lastHolderW=lastHolderH=0; compareOff=false; uiMovedWhileHidden=false; probeFreshNeeded=false; // stop the NEXT session
+        sessionGen++; boundSurface=null; contentState=0; singleAppProven=false; contentW=contentH=0; overlayUp=false; /*round32 cleanup boundSurface leak*/ synchronized(this){pendingSurface=null;pendingGen=-1;} // pair read/written under lock elsewhere; torn pair possible
+        blackCapture=misaligned=geometryMisaligned=blackToastShown=misalignToastShown=false;fullBoundsCount=0;panelFailCount=0;geoFailCount=0;manualHidden=false; /*round55 counters leaked across sessions*/
+        geoOverrideW=0;geoOverrideH=0;blackCount=1;misalignCount=2; /*round39 override leaked across sessions*/alignCount=blackRecover=0; /*round35 first frame full alpha before classification: one probe trips black/misalign, normal scene unaffected*/
+        lastHolderW=lastHolderH=0; compareOff=false; uiMovedWhileHidden=false; uiDragCount=0; bubbleDragCounted=false; panelDragCounted=false; /*round49*/ probeFreshNeeded=false; surfaceExtends=0;panelExemptSinceMs=0;screenOffSeen=false;failStopToken=0;failRescues=0; /*round50*/ // stop the NEXT session
         if(instance==this){ instance=null; running=false; } starting=false;
         try{if(dispL!=null){android.hardware.display.DisplayManager dms=
             (android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE);
@@ -1808,7 +1939,7 @@ public class CaptureService extends Service {
         try{if(oldVd!=null)oldVd.release();}catch(Throwable ignored){}
         try{if(oldProj!=null&&oldCb!=null)oldProj.unregisterCallback(oldCb);}catch(Throwable ignored){}
         try{if(oldProj!=null)oldProj.stop();}catch(Throwable ignored){}
-        view=null; bubble=null; wetBar=null; panel=null; panelScroll=null; qBtns=null;
+        view=null; bubble=null; wetBar=null; panel=null; panelScroll=null;panelStatus=null;showBtn=null; qBtns=null;
         compareSw=null; charSw=null; buildSw=null; plantSw=null;
         viewParams=null; bubbleParams=null; panelParams=null; sliderReg.clear();
         wm=null; // stale callbacks must not update a dead session's windows

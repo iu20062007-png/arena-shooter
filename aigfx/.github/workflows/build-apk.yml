@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main] # any-branch push used to overwrite the same release asset
-    paths: [".github/workflows/build-aigfx.yml", "aigfx/**"]
+    paths: [".github/workflows/build-aigfx.yml", "aigfx/**", "!aigfx/**/*.md"] # md-only push must not republish same versionCode/tag
 permissions:
   contents: write
 concurrency:
@@ -47,14 +47,14 @@ jobs:
             || { echo "::error::APK signer is not the fixed ci keystore"; exit 1; }
           BADGING=$("$BT/aapt2" dump badging "$APK")
           echo "$BADGING" | head -3
-          echo "$BADGING" | grep -q "package: name='com.iu20062007.aigfx' versionCode='17'" \
-            || { echo "::error::package/versionCode mismatch (expected com.iu20062007.aigfx / 17)"; exit 1; }
+          echo "$BADGING" | grep -q "package: name='com.iu20062007.aigfx' versionCode='18'" \
+            || { echo "::error::package/versionCode mismatch (expected com.iu20062007.aigfx / 18)"; exit 1; }
           echo "$BADGING" | grep -q "targetSdkVersion:'34'" \
             || { echo "::error::targetSdk is not 34 (FGS/overlay behaviour changes)"; exit 1; }
           echo "$BADGING" | grep -q "sdkVersion:'26'" \
             || { echo "::error::minSdk is not 26"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='17.0'" \
-            || { echo "::error::versionName is not 17.0"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='18.0'" \
+            || { echo "::error::versionName is not 18.0"; exit 1; }
           for P in SYSTEM_ALERT_WINDOW FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PROJECTION POST_NOTIFICATIONS; do
             echo "$BADGING" | grep -q "uses-permission: name='android.permission.$P'" \
               || { echo "::error::missing permission $P"; exit 1; }
@@ -68,7 +68,7 @@ jobs:
         if: github.ref == 'refs/heads/main' # dispatch from an experiment branch must not overwrite the asset Muhammad installs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: aigfx-v17
-          name: محسّن الجرافك AI v16
+          tag_name: aigfx-v18
+          name: محسّن الجرافك AI v18
           files: aigfx/app/build/outputs/apk/release/app-release.apk
           fail_on_unmatched_files: true

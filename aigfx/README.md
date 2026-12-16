@@ -2065,3 +2065,2134 @@ v2 المطبق: وضع Neural، denoise، أقنعة جلد/نبات/زجاج،
 - فيديو محمد: فقاعة/لوحة تعمل، لا رقم FPS، توست watchdog داخل Silver Palace = ولا إطار مرسوم، الشفافية بقيت صفر. السبب الأرجح المثبت بالكود: نافذة GLSurfaceView بدأت alpha=0 وكل رفع للشفافية مشروط بأول إطار مرسوم، فإذا أجل HyperOS سطح الطبقة الشفافة تماماً صار قفل دائري. الآن تبدأ الطبقة بشفافيتها الهدف مع مسح شفاف fail-open قبل أول إطار، وإعادة إشعار بالسطح/رسم كل ثانية حتى أول إطار، وتوست صادق يطلب تجربة الشاشة كلها إذا فشل تطبيق واحد.
 - التأثير أوضح افتراضياً: أوضاع أقوى (Silver Palace تشبع/تباين/حدة/bloom/انعكاس أعلى)، قوة فوق 100% لها مجال حقيقي بدل قصّها عند 100%، Tone يتحكم بالتشبع/التباين، CAS أقوى، شفافية 0.79 ضمن سقف اللمس.
 - نماذج AI بعدها غير مضمّنة؛ DLSS5 طبق الأصل مستحيل. حكم الهاتف لمحمد.
+
+## v18 overnight round (2026-12-16, local only, NO push/build/APK yet)
+Muhammad sleeping, ordered hours more improvement; v17 link already sent,
+this round stays local until final rounds complete / he wakes.
+Two independent read-only audits (capture/UI; shader/AI), findings verified
+in code, priority fixes applied:
+- CRITICAL visible detail: denoise taps radius 2 texels made base-blur
+  NEGATIVE for 6-10px texture, so sharpening subtracted (displayed texture
+  ~0.88-0.95x unenhanced, worse at max sliders). Radius now 1 texel:
+  simulated gain 6px 0.54->1.12, Nyquist 3.08->1.48 (less noise flicker).
+- Alpha dilution: window alpha 0.79 cut every delta 21% in final composite
+  vs live game underneath. Pass 1 now pre-compensates delta vs raw c
+  (uAlphaComp=1/alpha capped 1.35, only alpha>=0.6); ghost edge weight drops.
+  Alpha floor no longer exceeds device obscuring cap.
+- Wet reflections in dim scene: smear threshold 0.42->0.36, streak
+  0.38->0.32, ground smoothstep 0.38-0.92->0.25-0.85, charZone suppression
+  0.85->0.55, reflection-source HUD band 0.12->0.08 minRes, puddle flatness
+  widened 0.03-0.14->0.02-0.20 (mask flicker), sparkle slower/subtler.
+  Halo clamp second term now uses same formula (was fixed 0.08 dead cap).
+- Thermal dilution: factors 0.85/0.65/0.45 -> 0.92/0.72/0.50, LQ thresholds
+  adjusted so MODERATE still forces LQ taps. Heat: LQ temporal sigma cross
+  taps only, LQ picks 24->20 (dropped 5.5 diag, kept 8 diag diagonal run).
+- Capture/status: panel status line (running/hidden reason, strength,
+  thermal, FPS) updated 1/s; one-time visibleV18 prefs floor (strength/
+  refl/struct/tone at least 100 once); ghost blank 700->300ms visible +
+  34ms polls; black toast delayed to ~4.5s (loading/cutscene), black
+  recovery dead zone closed (2 probes below trip); stale cap visible task
+  180s / panel 60s, stale toast unknown-state only; first-frame poke even
+  if visibility falsely hidden; watchdog never kills deliberate pause
+  (compare/strength0/thermal/alpha-cap).
+- versionCode 18 / 18.0, workflow asserts/tag aigfx-v18 synced.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK all
+  sources (javac caught a stray + from LQ pick removal, fixed);
+  validate_shaders.py Mesa compile+link OK 9 variants (glslang absent, CI
+  authoritative); XML well-formed. Models still NOT bundled, exact DLSS5
+  impossible, panel/home honest. Phone verdict Muhammad's when built:
+  visible detail/colour, wet reflections dim street, flicker walking/
+  running, FPS/heat, bubble/panel/status, single-app Silver Palace.
+
+## v18 overnight round 2 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), findings verified
+in code, priority fixes applied locally. versionCode stays 18.
+- Wet dim visibility (quantified): softHi thresholds smear 0.36->0.26,
+  streak 0.32->0.24 (uniform source 0.35 over puddle: reflAdd
+  ~0.7/255 -> ~11/255; source 0.45: 13 -> 30/255, softCap still bounds
+  peaks); sampSoft centre 0.5->0.6 (thin lamp dilution); double
+  ground^2 falloff undone (sqrt(ground), mix floor 0.05->0.25, sparkle
+  same); charZone cut 0.55->0.35; notBar 0.001..0.008 -> 0.0005..0.003
+  (darkest wet ground kept 6% of reflection).
+- Shadow/wet lift: vec3(0.012,0.02,0.035) -> (0.025,0.038,0.06) and
+  grows past strength 100% (was s01-capped; dim wet ground net-darkened
+  by contrast/GT crush). Tint likewise, clamped.
+- Flicker: CAS weight x0.65 (pass-1 unsharp already 1.9x; full CAS
+  after temporal = 3.2x Nyquist noise gain); temporal gate
+  exp(-diff*9) -> *6.5 (blend at diff 0.1: 0.22->0.30, clamp bounds
+  ghost). Heat: sparkle gate pud>0.03 -> >0.10 (hashes for <0.001 add).
+- Capture/first-frame: ghost suppression 300->700ms for visible
+  unproven (whole-screen ghost returned before compositor frame);
+  stale 180s cap now requires singleAppProven (whole-screen frozen
+  sheet sat 180s silently), stale toast fires for visible state too;
+  panel status adds alpha/capture%/single-app/frame-age (explains
+  nothing-changed); visibleV18 floor also capture scale >=75 once
+  (before read + panel slider) and temporal >=55; static first frame
+  bubble shows AI• instead of plain AI forever.
+- Validator caught a /* */ comment outside a shader string in this
+  round's own edit (unknown identifier was); moved to Java // comment.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK 9 variants (glslang absent,
+  CI authoritative); XML well-formed; keystore .b64 md5 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: LQ streak still sheds via uSpark (heat), governor 45fps
+  blind spot needs phone logs, artificial lastFrameMs preview stamps.
+  Phone verdict Muhammad's when built.
+
+## v18 overnight round 3 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), findings verified
+in code, priority fixes applied locally. versionCode stays 18.
+- Flicker: CAS factor 0.85->0.40 (Nyquist gain 2.25x->1.35x; stacked
+  pass-1 total was ~3.6x static texture, strength slider saturated
+  >=118%). Alternating 16/33ms retention now dtSmooth (was pulsing
+  0.55<->0.335; hitch raw>=4 keeps guard), search radius pulse clamped
+  to dtSmooth*1.15. Streak wiggle 0.8->0.35px (global breathing).
+  Sparkle fade aligned to its pud>0.10 gate (full-fade pop).
+- Wet dim visibility: softHi thresholds smear 0.26->0.21, streak
+  0.24->0.19 (source 0.28: ~1.7->~9/255; 0.35: 12->~23/255);
+  smear puddle floor wet-aware (dry sheen cut); reflection term
+  hud mix(0.35,1) so bottom puddle zone no longer fades to zero;
+  bloom knee 0.72->0.55 gain 0.70 (dim lamps bloomed 0, white peak kept).
+- Heat/tier flip: LQ smear keeps 6 taps (3-tap switch was unfaded,
+  thin reflections vanished one frame on thermal flip; still far
+  below MQ/HQ tap counts).
+- First-frame/status honesty: home no longer claims working before
+  first drawn frame (hasDrawnFrame); renotify no longer rebinds the
+  already-bound surface every tick (could failCapture healthy
+  session); panel status adds vdFailed/no-VD/alpha-cap/ghost-probe/
+  stale reasons, waiting elapsed seconds, ACTUAL window alpha;
+  frames latched while renderHidden notify capture-alive once;
+  GL program failure after retries fails honestly via surfaceFail
+  instead of 135s open-the-game masquerade; deliberate-pause+hidden
+  watchdog cap enforced; panelStatus nulled on rebuild/cleanup;
+  workflow release name v16->v18.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 md5 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest. Deferred: governor overlay-caused 60->30/45fps
+  blind spot (needs phone logs / A/B probe-down), shadow asymmetric
+  contrast + temporal pick penalty (look A/B on phone), surface-
+  recreate static-scene watchdog re-arm. Phone verdict Muhammad's
+  when built: visible effect, flicker walking/running, wet dim
+  street, FPS/heat, bubble/panel/status, single-app Silver Palace.
+
+## v18 overnight round 4 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), findings verified
+in code, priority fixes applied locally. versionCode stays 18.
+- First-frame P0: v17 alpha-at-target could be undone by any alpha drop
+  before first drawn frame (hidden single-app game not yet opened,
+  compare/thermal crossing) — every raise was drawnFrame-gated, so the
+  v16 circular lock (HyperOS defers alpha-0 surface -> no frame -> alpha
+  never raised) survived via that path. staleCheck now reconciles alpha
+  pre-first-frame every second: overlayWant() with a 0.02 floor (under
+  touch cap, transparent clear / 2% copy) so surface creation cannot die.
+- Visible effect: alphaComp 0.6 gate removed (crossing it popped whole
+  effect +37% one frame; below 0.6 no compensation at all); CAS delta now
+  alpha-compensated like pass 1 (was diluted 21%); halo clamp scales with
+  sharpen coefficient (0.035*clamp(sharp*strength*struct,1.7,4.5):
+  default 0.066, max 0.157 vs fixed 0.06/0.11 saturating strong edges).
+- Wet dim: softHi denominator 0.08->0.04 (~3x dim-source response,
+  softCap bounds peaks); puddle mask pow(ground,0.6) lifts distant
+  puddles; cool-tint/flatness ramps widened (frame noise swung pud
+  5-10% = reflection flicker).
+- Flicker/heat: sampSoft kernel [0.25,0.5,0.25] (valley=peak, thin
+  reflection comb +-20% while walking gone; wet gain compensates peak);
+  tCas capped 0.40 total (strength 200% gave CAS Nyquist 2.25x);
+  snap lowQ at thermal<0.75 matching wantLow (warm start popped
+  HQ->LQ ~0.25s in).
+- Capture/status: frozen FPS cleared when renderHidden (bubble/panel
+  showed AI 60 while enhancement off); visibility-return consumes
+  uiMovedWhileHidden (panel auto-close ghost on static return); panel
+  stale threshold matches cap (proven 180s / unproven 60s); alpha-cap
+  status branch <=0.02.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 md5 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest. Deferred: drawnFrame sticky across surface
+  recreate + realLastFrameMs split, governor 45fps blind spot (phone
+  logs), LQ smear tap cut vs unfaded pop, home/notification unified
+  status. Phone verdict Muhammad's when built: visible effect,
+  flicker walking/running, wet dim street, FPS/heat, first-frame
+  single-app Silver Palace, bubble/panel/status.
+
+## v18 overnight round 5 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), findings verified
+in code, priority fixes applied locally. versionCode stays 18.
+- Wet sparse-source visibility: streak/smear were weighted averages, so a
+  12px sign strip contributed ~1/10 of a uniform facade (0.8-1.3/255,
+  invisible). Both now max(avg, 0.45/0.40 * brightest tap); uniform
+  source unchanged, sparse strip ~2.8x, softCap still bounds peaks.
+  hudAt no longer measures distance to bottom edge (bottom source is
+  ground; corner HUD excluded by x) — bottom smear was cut 78%.
+  softHi is luminance-driven hue-preserving (red/blue neon channels
+  vanished per-channel). Puddle mask wet-aware (warm neon puddle
+  0.45 -> ~0.77). charZone narrower/weaker (screen-anchored pumping).
+  Smear gate pud>0.02 unconditional + fade aligned (dry preset ran
+  30 fetches for zero contribution; wet gate pop removed). Bottom-edge
+  hud>0.01 seam removed from smear/streak gates.
+- Visible detail/flicker: second halo clamp capped sharpening at
+  0.06 default / 0.11 max, making round-4 scaling dead and sliders
+  dead on strong edges — now max() with scaled halo. Deadzone 0.003
+  on base-blur (Nyquist noise gain 1.94x -> ~1.29, texture kept).
+  Double highlight shoulder removed (GT already shoulders; white was
+  net -13.7/255 despite bloom), bloom gain 0.70->0.50 compensates.
+  Leaf/glass masks read blur + wider ramps (per-pixel add flicker).
+  Sparkle amp 0.09->0.055, wider ramp, twinkle floor 0.60.
+  Streak wiggle phase feature-anchored (cLum), was global unison sway.
+- First-frame/capture: staleCheck cadence 1s pre-first-frame even when
+  single-app hidden (was 5s in exactly the cited case); visibility-
+  hidden keeps 0.02 alpha floor pre-first-frame (alpha-0 circular
+  lock window). VD create failure stop delayed 750ms with vd==null &&
+  vdFailed recheck (newer surface recovery was killed by queued stop);
+  successful create clears vdFailed and records actually-used surface
+  (alt-surface recovery left isRunning/status lying). Alpha-cap
+  thresholds aligned to 0.02 in renderHidden + watchdog (0.011-0.02
+  burned full passes for invisible effect).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (javac caught 3 comment-swallowed-code lines in this
+  round's own edits, fixed; validator caught outside-string comments);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: drawnFrame sticky across surface recreate + artificial
+  lastFrameMs split (top remaining first-frame hole, needs
+  currentSurfaceDrawn + realLastFrameMs/previewUntil), unified
+  home/notification status, VD mirror throttle in long hidden states
+  (needs phone check), streak reach 90px exponential spacing A/B,
+  duplicate-fetch heat dedupe, governor 45fps blind spot (phone logs).
+  Phone verdict Muhammad's when built: visible detail, wet sparse
+  signs/bottom puddles, flicker walking/running, FPS/heat, first-frame
+  single-app Silver Palace, bubble/panel/status.
+
+## v18 overnight round 6 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Visible texture: denoise mix 0.65->0.40 and sharpen deadzone
+  0.003->0.0012 — simulated low-contrast texture was net-softened
+  (0.67-0.97x) and pass-1 sharpening dead below ~24/255 at 12px period
+  at any slider value; now texture gain rises, some Nyquist noise back
+  (phone A/B).
+- Wet flicker: sampSoft horizontal kernel widened 2.5x (same 5 taps) —
+  a sign edge crossing the 4.5px kernel jumped reflection ~33/255 in
+  one walking frame; wider kernel = gradual crossing, real wet
+  reflections widen horizontally anyway. Reflection colour saturated
+  1.35x around luminance (raw reflAdd was ~42% desaturated vs the
+  saturated scene). Bloom gain 0.50->0.35 (no-radius bloom just lifted
+  highlights into clip, washing sky/sign gradation).
+- Bubble/status: static-first-frame "AI•" badge could stick forever
+  (clearing paths required lastFpsVal!=-1, sentinel never sets it);
+  FPS text no longer set while renderHidden (1s flicker vs stale
+  clear); system-detached panel no longer stays logically open.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py ALL SHADERS OK 9 variants; XML well-formed;
+  keystore .b64 md5 == keystore. Models still NOT bundled, exact
+  DLSS5 impossible, panel/home honest.
+- Deferred (audits, quantified): post-first-frame capture-death zombie
+  (drawnFrame sticky, watchdog disarmed, stale hides but session lives
+  indefinitely; needs currentSurfaceDrawn + realLastFrameMs/
+  previewUntil + bounded recovery), lost-visibility static-game
+  recovery, artificial lastFrameMs stamps falsifying frame age,
+  MQ tier barely cools (-16% fetches) + streak tap respace pop,
+  tone-stack shadow/highlight crush (look A/B), alpha-cap sampled
+  once, governor 45fps blind spot (phone logs). Phone verdict
+  Muhammad's when built: visible texture, wet sign-edge flicker,
+  reflection colour, FPS/heat, bubble/panel/status, single-app
+  Silver Palace first frame.
+
+## v18 overnight round 7 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), findings verified
+in code, priority fixes applied locally. versionCode stays 18.
+- First-frame/capture-death zombie closed: artificial lastFrameMs stamps
+  (7 sites) replaced by grantPreview() — preview visibility only, real
+  capture age drives stale cap/panel/home/bench, slider drags can no
+  longer disguise dead capture as fresh. currentSurfaceDrawn reset on a
+  new GL surface; visible session with no frame on current surface gets
+  poke+renotify at 15s and honest stop at 45s; invalid bound surface
+  same bounded recovery. Alpha obscuring cap re-sampled 1Hz in
+  staleCheck (transient low reading no longer invisible all session).
+  Home status shows real frame age >10s instead of claiming working.
+- Visible detail: 4px wide unsharp (dbW coeff 0.38) — mid-frequency
+  12-24px facade/ground texture gained ~1.0x before (1px sharpen only
+  hit grain); wide term adds ~+0.17-0.25 transfer there and subtracts
+  checkerboard grain. Shadow lift + contrast slope x0.75 (0.02 grey
+  crushed to 0.003 before), satF capped 1.55, bloom gain 0.35->0.25
+  (highlight/neon gradation clipping).
+- Wet sparse/dim: streak/smear max-term 0.45/0.40 -> 0.75/0.70 and
+  softHi thresholds 0.19/0.21 -> 0.16/0.18 (thin sign strip was
+  10-60x weaker than uniform facade; uniform response unchanged,
+  softCap bounds peaks). charZone cut 0.15->0.35 (dark legs read as
+  perfect puddles at 85% ground strength).
+- Heat/thermal collapse: MODERATE thermal (0.72) no longer forces LQ
+  (effect fell to ~40% warm); governor still steps down if heavy,
+  SEVERE forces LQ. Thermal strength dilution softened
+  (0.65+0.35*sThermal: MODERATE effective 0.90, SEVERE 0.83).
+  LQ smear 6->3 pair-mean taps (was 30/62 fetches/px hot tier;
+  uniform normalised, sparse max kept).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note; javac+validator
+  caught this round's own paren/comment errors, fixed);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 md5 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest. Deferred: streak comb/tier-flip pattern, false
+  puddles without depth, governor 45fps blind spot (phone logs),
+  unified notification status, reflection reach 90px A/B.
+  Phone verdict Muhammad's when built: visible detail, wet sparse
+  signs, warm-phone effect, flicker walking/running, FPS/heat,
+  first-frame single-app Silver Palace, bubble/panel/status.
+
+## v18 overnight round 8 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18 (unpublished; bump code+name+tag together at publish).
+- P0 reflection slider white blowout: softCap cap 0.22*clamp(uRefl,0.5,1.8)
+  fell below knee 0.14 for uRefl<0.636 (div-by-zero at 0.636) — dragging
+  reflection through ~60% flashed puddles white, saved ~60% permanent.
+  Knee now scales with slider (0.12/0.24) + cap guard inside softCap.
+- Wet grading/mask: stacked rounds saturated reflection (dim facade ==
+  white sign ~53/255) and puddle mask (dry concrete/trousers pud~1).
+  Caps 0.30/0.35->0.42/0.48, coeffs 0.45/0.32->0.22/0.16 (intermediate
+  0.32/0.23 shipped: bright signs stay strong), luminance factor
+  0.55/ss(0.30,0.80)->0.75/ss(0.25,0.65), chroma mix wet 0.28->0.45.
+- Mirror reflection tap: streak reach 90px meant foreground puddles only
+  reflected ground/legs. One sampSoft tap mirrored about horizon y=0.58
+  (srcY=1.16-y, faded >0.80, hudAt-gated) so signs/lamps reflect in
+  foreground wet ground (+5 fetches, wet+pud gated).
+- Capture recovery race: failCapture/VD-create stop 750ms->2.5s with
+  renotify rescue at 1s and vdCreating guard (recovering session was
+  killed before renotify could fire).
+- SurfaceTexture.setDefaultBufferSize now set on create + every
+  resizeCapture (producer geometry followed VD/holder on rotation/
+  scale/content resize; previously never set anywhere).
+- GL heartbeat lastDrawMs: same-surface GL stall bounded ~12s (poke at
+  frame age>10s/draw age>2s, honest stop >12s) instead of frozen sheet
+  60-180s + zombie session. Static menu poke redraw advances it.
+- Overlay alpha cap 0.79->0.75: alphaComp 1.33<1.35 fully compensates
+  (no visible loss), 5x touch margin, less lagged-sheet ghost.
+- Split/floating gate: Android centres captured content on VD surface so
+  bounds probe diff~0; deterministic geometry gate in adoptContentSize
+  (<90% either dim single-app = misaligned fail-open + toast, clears
+  >=90%; bar-excluded fullscreen ~92-98% preserved).
+- Workflow paths ignore aigfx/**/*.md (md-only push republished same
+  versionCode/tag asset).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; YAML parses; keystore .b64 == keystore. Models still
+  NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred (audits, quantified): MQ tier barely cools (-16% fetches,
+  MQ sampSoft 5->3 taps = -34% vs HQ, needs flicker A/B), governor
+  collapse to LQ in heavy wet scene + 12-24s recovery, temporal search
+  11px vs foreground running motion + sheet lag double edge, 75% capture
+  softness cap (87/100% A/B on POCO), frame-available main-thread
+  wakeups 60-120/s (HandlerThread), max-slider dead ranges, dry shadow
+  crush. Phone verdict Muhammad's when built: reflection slider sweep,
+  wet mirror/grading, visible detail, flicker walking/running, FPS/heat,
+  first-frame single-app Silver Palace, bubble/panel/touch.
+
+## v18 overnight round 9 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Flicker/heat: LQ was sharper/noisier than HQ (denoise+CAS off, sharpen
+  unchanged, Nyquist +31%). Smoothed sSharpF 0.68 in LQ scales uSharp +
+  lc/dbW terms. MODERATE thermal (0.72) shed no taps at HQ: quality capped
+  MQ at sThermal<=0.80 (SEVERE still LQ), CAS uses same softened thermal
+  factor as pass 1. Streak tap tail gate uSpark>0.10, mirror tap gated on
+  uSpark (ran forever in settled LQ for a zero term).
+- Temporal: dtSmooth EMA tau 33->~8 units (60->30fps excess ghost ~0.5-1s);
+  settling-preview/early-exit gate coefficient 9->6.5 matching real frame
+  (slider-drag pop 1.6-3/255).
+- Wet: mirror tap reaches foreground puddles (mSrcY<0.98, was bottom 24%
+  zero mirror); charZone bottom falloff softened (feet/shoes unprotected);
+  wet lift/tint ground-weighted (whole-screen blue veil washed contrast).
+- Capture/status: geometry misalignment no longer cleared by bounds probe
+  (split/floating returned after ~1.5s indefinitely); black-capture trip
+  allowed panel-open (recovery still held), closing black sheet over
+  fullscreen single-app; probe failure bounded retry 30s x3 + probeFailed
+  panel/home status (was permanent silent fail-open loss); surface-recovery
+  clock paused while single-app hidden (opening game could stop session);
+  home status unified via statusReason() (claimed working in black/
+  misaligned/compare/strength0/thermal/hidden states); alpha residual
+  threshold 0.01->0.001.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK all
+  sources (only pre-existing deprecation note); validate_shaders.py Mesa
+  compile+link OK all 9 variants (glslang absent, CI authoritative); XML
+  well-formed; keystore .b64 md5 == keystore. Models still NOT bundled,
+  exact DLSS5 impossible, panel/home honest. Deferred: governor 45fps
+  blind spot (phone logs / A/B probe-down), MQ sampSoft 3-tap heat vs
+  comb flicker A/B, alpha 0.75 vs 0.79 touch/visibility trade (phone),
+  workflow publish layout relocate, notification static status, panel
+  rebuild state loss. Phone verdict Muhammad's when built: visible
+  effect, warm-phone flicker, wet foreground mirror, FPS/heat,
+  first-frame single-app Silver Palace, bubble/panel/status.
+
+## v18 overnight round 10 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Warm-phone effect collapse: SEVERE thermal entered LQ and exit needed
+  LIGHT (>0.82), so stable MODERATE stayed LQ forever, wet reflection
+  -57%. Exit now <0.68 (MODERATE 0.72 exits to MQ after dwell).
+- Wet flicker: sampSoft centre 0.5/corners 0.125 gave thin-strip max
+  term 2:1 comb while walking; flat kernel 1/3+1/6, max coeffs
+  smear 0.70->0.95 streak 0.75->1.0 keep sparse visibility, same taps.
+- Foreground puddles: mirror srcY capped 0.88 (was zero bottom 18%,
+  signs never reflected in nearest puddles). charZone cut 0.35->0.60
+  (dark legs collected ~+44/255 reflection). LQ sSharpF 0.68->0.55
+  (LQ Nyquist gain still exceeded HQ).
+- Capture: proven single-app rotation transpose no longer trips
+  split-screen misalignment/toast; geometry recovery only clears its
+  own trip, not probe-detected misalignment; blackRecover reset on
+  black probes and in session/cleanup resets, probe counters reset
+  across black interruption (truly consecutive).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; keystore .b64 md5 == keystore. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest. Deferred:
+  puddle mask geometry/false positives without depth, sharpen grain
+  rebalance + temporal refine (phone A/B), MQ heat kernel, probe
+  backoff sustained black/misalign, thermal CRITICAL dwell, status
+  ordering/home half-dead, governor 45fps blind spot (phone logs).
+  Phone verdict Muhammad's when built: warm-phone wet effect, thin-sign
+  reflection flicker, foreground mirror, legs reflection, rotation
+  single-app, FPS/heat, first-frame Silver Palace, bubble/panel.
+
+## v18 overnight round 11 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Wet flicker P0: sampSoft sparse lattice — narrow sign reflection
+  39/255 -> 0 within ~2px pan. Radii shrunk so bilinear tents overlap
+  (smear 3.5->1.4, MQ 7->2.8, streak 4.5/6.43/9 -> 1.8/2.57/3.6,
+  mirror 6->2.4 display px), same taps/heat. Prefilter pass deferred.
+- Perimeter frame: destination HUD band 0.035->0.018 minRes, tone/wet/GT
+  floors mix(0.3,1,hud)->0.65, bloom 0.5, reflection 0.6; hudAt split
+  axes (sides 0.03, top 0.08) — side puddles no longer dry, reflection
+  no longer strengthens 10x panning in from edge.
+- Fresnel: smear sqrt(ground) removed, graze=mix(1.35,1,ground) on
+  streak/mirror (distant grazing puddles stronger, foreground same).
+  Mirror softHi 0.20->0.16 coeff 0.30->0.24 (dim signs visible, bright
+  peak kept). Sparkle gate smoothstep(0.05,0.3,lum)->(0.02,0.12),
+  flat allowance 0.08->0.18 pud (dark puddles get glints).
+- Max sliders: reflection softCap bypassed by trailing *g (both 200% =
+  200/255 white plateau). Strength min(g,1.3) inside cap; bloom/skin/
+  leaf/glass adds capped min(g,1.3) too.
+- Saturation highlight rolloff near channel clip (sky/neon gradation
+  compressed 4x at defaults).
+- Thermal HQ<->MQ dwell/hysteresis (enter <0.78 held 15, exit >0.84
+  held 120 dt60 units); LQ streak tap gate uSpark 0.10->0.02 (10%
+  streak vanished in one frame at crossing).
+- Capture: alpha-cap recovery now fresh-probe + ghost consume +
+  preview + poke (static scene stayed invisible over transparent
+  clear); overlayWantNow() stale-aware for ghostCheck/clearCompare
+  (frozen sheet flash); home start refuses backgrounding while panel
+  building (bubble-only session); reset grants preview+poke
+  (already-default reset dead on stale scene); long-hidden (>2s)
+  single-app return requests fresh probe.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; keystore .b64 md5 == keystore. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest. Deferred:
+  reflection-source prefilter pass (heat -45% wet + lattice root fix),
+  MQ heat kernel/denoise shed, governor 45fps blind spot (phone logs),
+  holder-resize unbounded retry, alpha-cap near-zero first frame.
+  Phone verdict Muhammad's when built: thin-sign reflection flicker,
+  edge puddles/frame, distant wet street, max-slider puddles, sky
+  gradation, warm tier flips, first-frame single-app Silver Palace,
+  bubble/panel/status, FPS/heat.
+
+## v18 overnight round 12 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Shader flicker/wet: sampSoft radii capped 1.5 display px in MQ/LQ smear,
+  all streak tiers and mirror (sparse lattice vanished thin-sign
+  reflections while walking, round-11 fix was HQ-only). charZone widened
+  0.06-0.14 -> 0.10-0.26 and cut 0.60 -> 0.75 (off-centre legs/walls
+  collected full false-puddle reflection).
+- Max sliders: wet lift product capped min(uTone*min(g,1.5),1.5) (was
+  +43/255 blue veil at max), glass refl capped 1.3, dry shadow lift
+  scales min(g,1.5) (max sliders crushed shadows darker than default).
+- Hot flicker/heat: LQ temporal diag-8 swapped for diag-5.5 (diagonal
+  walking residual 3px collapsed blend in LQ; 20 picks, comment fixed).
+  sSharpF sentinel snap (hot start/rotation ran full sharpen ~30 frames
+  with denoise/CAS off). Governor EMA seed capped 6ms (first-frame hitch
+  stepped HQ->MQ at startup).
+- First-frame/static probe: poke scheduled 800ms after first frame and
+  probe renders on settled same-frame redraws (static black/misaligned
+  first frame was never probed, sheet stayed 60-180s).
+- Capture recovery: forceRebind() actually setSurface(null)+surface on
+  capture worker (renotify re-sent boundSurface, bind path ignored it,
+  static recreated surface never re-delivered); used at 15s surface
+  recovery, invalid bound surface, and 8s visible-content no-frame.
+  vdFailed now in overlayWant/reconcileRenderHidden and failCapture
+  hides alpha immediately (frozen sheet stayed ~2.5s, status said hidden).
+  Repeated drawFrame exceptions (5) call surfaceFail instead of
+  masquerading as open-the-game. Panel status adds HQ/MQ/LQ quality and
+  content/disp size for nothing-changed diagnosis.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK all
+  sources (only pre-existing deprecation note); validate_shaders.py Mesa
+  compile+link OK all 9 variants (glslang absent, CI authoritative; first
+  run caught a Java comment leaking into extracted FSC, removed); XML
+  well-formed; keystore .b64 md5 == keystore. Models still NOT bundled,
+  exact DLSS5 impossible, panel/home honest. Deferred: reflection
+  prefilter pass, governor 45fps blind spot (phone logs), MQ heat kernel,
+  content 92-98% alignment remedy pending panel diagnostics from phone,
+  watchdog visible-content timing, HandlerThread frame callbacks.
+  Phone verdict Muhammad's when built: visible effect, thin-sign flicker
+  MQ/LQ, legs reflection, max-slider shadows, diagonal hot flicker,
+  first-frame single-app Silver Palace, panel quality/content status.
+
+## v18 overnight round 13 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Wet flicker/geometry: smear/streak max term now distance-decayed (full
+  strength slab ended in ~28/255 step at 90px, sweeping while walking);
+  mirror foreground row compressed+ faded (one source row stretched over
+  bottom 28% flashed puddles in unison); charZone narrowed 0.10-0.26 ->
+  0.05-0.15 and cut 0.75 -> 0.50 (centre ground lost ~70% reflection).
+  Wet coeffs 0.32/0.23/0.24 -> 0.22/0.16/0.17 (triple-count re-saturated
+  grading: dim facade 61% of white sign).
+- Visible/heat: alphaComp delta softened near gamut edges (highlight/
+  shadow compensation clipped in FBO); LQ sSharpF 0.55 -> 0.38 (LQ grain
+  gain was 87-96% of HQ with denoise/CAS off); wet tap gates now
+  contribution-based (full 149 fetches ran at 2-10% strength).
+- First-frame/governor/temporal: snap clears stale lowQ (cooled phone
+  stuck LQ 2s after rotation); governor light budget-relative
+  min(11,max(6.5,0.35*cap)) (tier frozen at moderate submit times);
+  LQ 5.5 cardinal swapped for 1.94 diagonal (slow diagonal walking
+  residual 2.14px collapsed blend hot, same 20 picks).
+- Capture recovery: visibleSinceMs grace for GL heartbeat/invalid-surface
+  deadlines (return from hidden killed recovering session); forceRebind
+  generation/view/target captured at post + failCapture on bind failure;
+  drawFails resets on any successful draw; probeWhileHidden gated off
+  during thermal/compare/strength-off (full passes burned in pause);
+  alpha-cap decreases apply immediately (hysteresis left alpha above
+  touch cap = dropped game presses); black probe suppressed while
+  hidden; panel status off-reasons beat probe-failed.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: geometry-trip probe recovery, status capture-mode/quality
+  stale, HUD age seed/first-frame grain, reflection prefilter,
+  governor 45fps blind spot (phone logs). Phone verdict Muhammad's when
+  built: wet slab/mirror/centre, dim-street grading, warm flicker,
+  return-from-hidden, touch presses, first-frame Silver Palace.
+
+## v18 overnight round 14 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (capture/first-frame; shader/governor),
+priority fixes local. versionCode stays 18.
+- First-frame: alpha 0.02 floor keyed on currentSurfaceDrawn, not sticky
+  drawnFrame (surface recreation while hidden + lost visibility callback
+  re-created the v16 alpha-0 lock). Pre-first-frame force-rebind retries
+  every 15s and only marks tried with a valid VD+surface (single-shot
+  could no-op on slow VD/static consumed frame until 45s watchdog).
+- Visible/flicker rebalance (no extra taps): Silver sharp 1.9->1.45,
+  wide structure 0.38->0.55, CAS cap 0.40->0.30, sharpen deadzone
+  0.0012->0.004, halo 0.035->0.026/floor 0.045. Nyquist gain ~5.29x->
+  ~4.0x, mid-frequency detail up: clearer while walking, less shimmer.
+  Default colour delta was already +10..+42/255, so no strength raise.
+- Warm/wet: LQ smear compensates shed streak/mirror via uSpark
+  (reflection collapse -56%->~-25%), LQ sharpF 0.38->0.50, sparkle
+  pulse amplitude ~-45%. alphaComp cap 1.35->1.6 so a low HyperOS
+  obscuring cap no longer dilutes the displayed effect to ~81%.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; keystore .b64 md5 == keystore. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest. Deferred:
+  reflection tap spacing/prefilter, MQ cooling taps, governor 45fps
+  blind spot (phone logs), capture-scale/temporal A/B on phone.
+  Phone verdict Muhammad's when built: first-frame single-app Silver
+  Palace, visible effect at defaults, walking/running shimmer, warm
+  wet reflection, FPS/heat, bubble/panel/status line in recording
+  (FLAG_SECURE overlay itself never records).
+
+## v18 overnight round 15 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/UI), priority fixes local.
+versionCode stays 18.
+- Wet flicker P0: mirror hard-switched at y=0.555 (~17/255 step crossing
+  while walking); now smoothstep fade on mSrcY-vScr.y. Smear ground gate
+  and cLum>0.001 gates aligned to notBar (steps ~3-6/255 removed);
+  reflection slider low-end fade clamp(uRefl/0.03).
+- Saturated neon reflections/bloom: softHi thresholds on
+  mix(lum,maxChannel,0.5) — blue/red signs reflected ~0 vs white;
+  grey/white response identical, softCap still bounds peaks.
+- HUD band mismatch: temporal/CAS 0.035 -> 0.018 minRes matching pass 1
+  (sharpness/flicker falloff ring inside frame edge removed).
+- Heat: blurW taps+clamp gated uStrength*uStruct>0.02 (31% dry pass-1
+  fetches at struct 0), denoise gate 0.01->0.06, temporal search
+  early-exit uTemporal<0.08 with centre blend (no slider-crossing pop;
+  validator caught first edit landing in commit-redraw branch, fixed).
+- Capture: frame-proven return now does fresh-probe/preview/ghost
+  suppression like visibility return; forceRebind failure clears
+  boundSurface so renotify rescue can rebind; recreated GL surface
+  alpha capped 0.02 centrally until it proves a draw; overdue bubble
+  long-press timer (>900ms, main freeze) no longer stops session under
+  released finger (event-time UP + TalkBack paths bypass guard);
+  probe-fresh period no longer floods main-thread alpha posts.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; keystore .b64 md5 == keystore. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest. Deferred:
+  reflection prefilter, governor 45fps blind spot (phone logs), LQ fade
+  tails, MainActivity auto-continue pause expiry. Phone verdict
+  Muhammad's when built: neon wet reflections, mirror line crossing,
+  edge sharpness ring, return-from-hidden ghost, surface recreation,
+  bubble long-press, FPS/heat, first-frame Silver Palace.
+
+## v18 overnight round 16 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Visible effect: capture default/migration 75->85% (75% overlay weight
+  with zero energy above 0.75 Nyquist read softer than the game =
+  "nothing changed"), denoise 100->70 once + base mix 0.40->0.32,
+  wide structure 0.55->0.72, Silver sharp 1.45->1.32, CAS cap rises
+  with strength>100 (was dead), alphaComp gamut floor 0.5 both passes
+  + smoothed compensation, contrast 0.75->0.90, wet blue veil cut,
+  slider dead zones widened (sat/bloom/mask/GT/refl).
+- Flicker: sampSoft marginal [0.25,0.5,0.25] with dy=stride/2 at every
+  smear/streak/mirror site (thin signs strobed full<->zero with walking
+  bob), temporal gate 6.5->8.0, pick penalty x5, clamp 1.25sig->1.0sig,
+  retention cap 0.98->0.90, mask ramps widened, sparkle freq/amp down,
+  dither 1.5->1.0/255, black-probe 3s dwell + 3-probe recovery (dark
+  rainy scene toggled alpha), thermal-MQ exit lands MQ not HQ.
+- Wet: hudAt corner exclusion (old formula excluded TOP sources, bottom
+  skill icons streaked into ground), puddle mask excludes leaf/glass,
+  chroma/flatness/warm/luminance/wide-texture tightening (dark clothing
+  pud=0.89, grass 0.95, dry concrete 0.59), charZone narrower/shallower,
+  sqrt(pud) distant reflections, dim-source softHi response up, bloom
+  from blurW halo + notBar, letterbox tint gates.
+- Heat: MQ real tier (smear 6->4, streak 7->5 taps, dy=stride/2).
+- First-frame: alpha floor 0.10 enforced inside setOverlayAlpha choke
+  point (every alpha-0 caller pre-first-frame could re-create v16),
+  latch-failure counter -> surfaceFail after 240, EGL config fallback
+  alpha 8->1->0, geometry gate height 0.90->0.82 (bar-excluded
+  fullscreen), black toast 6->12 probes.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note; first run caught a
+  double-plus concatenation from removing duplicate cLum, fixed);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative; outside-string block comments broke the
+  extractor, converted); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter pass, governor 45fps blind spot (phone
+  logs), start-at-MQ probe, stage-specific first-frame status.
+  Phone verdict Muhammad's when built: visible effect at defaults,
+  thin-sign walking flicker, bottom-icon streaks, legs/grass reflections,
+  warm MQ wet look, first-frame single-app Silver Palace, FPS/heat.
+
+## v18 overnight round 17 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Wet flicker P0: round-16 sampSoft dy=stride/2 rows 3.5-9 display px
+  apart strobed thin signs full<->zero while walking (simulated +16/255
+  peak, 0 valley). Kernel dy/hx capped ~1.4 display px.
+- Visible: bloom blurW-only gain 0.25->0.18 threshold 0.50->0.45 (was
+  core lift clipping signs, halo <=4px); shadow lift 0.020->0.032
+  (dim facades net-darkened 4-6/255). CAS now scales with structure.
+- Heat/thermal: CRITICAL bypass uStrength gated 0 (was 65% direct if
+  alpha raced); hidden content (contentState 2) joins renderHidden.
+- First-frame/probe: renderProbe schedules 820ms poke so static
+  black/misaligned probes repeat (was ~11-13s sheet); needFreshProbe
+  re-adopts geometry + pokes; surfaceRecoveryTried resets on drawn
+  frame; panel status names surface recreation + setText equality.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders.py
+  Mesa compile+link OK all 9 variants (glslang absent, CI authoritative);
+  XML well-formed; keystore .b64 md5 == keystore. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest. Deferred:
+  reflection prefilter pass, governor 45fps blind spot (phone logs),
+  90-98% content alignment (panel content/display line from phone),
+  EGL no-alpha fallback, settling-redraw governor input.
+  Phone verdict Muhammad's when built: thin-sign wet flicker, bloom
+  cores, dim street shadows, static black/misalign fail-open speed,
+  surface recreation, first-frame single-app Silver Palace, FPS/heat.
+
+## v18 overnight round 18 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- P0 circular lock: stuck contentState==2 could never recover because
+  renderHidden stops f>0 FPS reports frameProven depended on. staleCheck
+  now resurrects on fresh lastFrameMs sustained past hide+2s (stamped
+  while hidden), with fresh-probe/ghost suppression. Hidden-alive FPS
+  sentinel is now -1, no longer sets drawnFrame/currentSurfaceDrawn.
+- First-frame: pre-first-draw alpha floor raised 0.10 -> target overlay
+  alpha (single-app hidden callback always dropped it; 0.10 threshold
+  unproven vs HyperOS surface deferral; transparent clear pre-frame,
+  recreated surface still capped 0.10). Start toast shortened, no
+  longer reads as «افتح اللعبة» instruction inside the game.
+- Wet flicker: sampSoft kernel cap 1.4px left 4-11px dead gaps between
+  reflection taps (thin signs strobed walking); kernel back to
+  dy=stride/2 flat marginal at every smear/streak/mirror site.
+- Visible: max sliders crushed dark rain shadows ~-5/255 (contrast
+  factor 1.54 + GT toe mix 0.8 beat capped lift); contrast product cap
+  2.5->1.6, GT mix cap tone 2.0->1.25, shadow lift cap g 1.5->2.2.
+- Flicker/heat: temporal gateDiff no longer includes pick-penalty floor
+  (blend collapsed in motion on perfect far matches); governor light
+  dead band 6.5-11ms draw closed (floor 8.5ms); qualityTier init from
+  remembered govTier (status claimed HQ on LQ restart).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter pass, governor 45fps blind spot (phone
+  logs), capture 85% softness vs heat A/B on phone. Phone verdict
+  Muhammad's when built: stuck-hidden recovery, first-frame single-app
+  Silver Palace, thin-sign wet flicker, max-slider dark shadows,
+  walking/running blend, FPS/heat, bubble/panel.
+
+## v18 overnight round 19 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- First-frame P0: stuck-hidden before first drawn frame had no
+  frame-proven recovery (resurrection required drawnFrame, renderHidden
+  suppressed FPS reports) — bubble/panel worked, nothing changed, 90s
+  toast/600s stop. Resurrection now fires pre-drawn on lastFrameMs past
+  hide+2s, and static return frame no longer misses the 2.5s freshness
+  window against the 5s hidden tick (~50% miss).
+- Stage diagnostics: panel status names no-surface / no-VD / unbound
+  surface instead of collapsing to waiting-for-first-image.
+- Alpha cap fail-closed 0.35 until a successful obscuring-cap read
+  (failed read left 0.75 over a lower device cap = dropped game
+  touches/freeze). Surface-recovery/GL-heartbeat exemptions aligned
+  with watchdog (black/misalign/alpha-cap/vdFailed deliberate pauses
+  no longer stopped at 45s/12s).
+- Flicker: wide-unsharp +-4px comb resonance (8px checker gain 2.64x)
+  -> +-2px, coeff 0.72->0.60, lc 0.18->0.12, Silver sharp 1.32->1.12,
+  impulse gate (isolated pixel gain 2.1x -> ~1.4x), dbW clamp +-0.045.
+  Temporal blend variance-scaled (min-of-36 wrong matches inflated
+  blend in rain/foliage). Governor light floor 8.5->10ms (MQ dead band).
+- Wet visible: dim-source thresholds smear 0.18->0.11, streak/mirror
+  0.16->0.10 (0.20 source reflected 2/255 -> ~8/255), puddle luminance
+  factor 0.85->0.65 (bright wet concrete pud 0.15->0.34).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter pass (P0 lattice banding/tier pop/heat
+  root fix), no-surface view recreation escalation, fullscreen
+  single-app proof ambiguity, governor 45fps blind spot (phone logs).
+  Phone verdict Muhammad's when built: first-frame single-app Silver
+  Palace, stuck-hidden return, panel stage line, walking shimmer,
+  dim wet reflections, warm MQ recovery, FPS/heat, bubble/panel.
+
+## v18 overnight round 20 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- First-frame P0: hidden-alive f=-1 consumed notifiedFirst/firstDrawn;
+  static return/recovery never sent f=0, alpha stuck 0.10 then stop.
+  Own hiddenAliveNotified flag; first full draw still signals.
+- Watchdog exempts black/misaligned fail-open pre-drawn (was open-game
+  toasts + stop ~135s inside game); pre-drawn renotify/forceRebind
+  gated on deliberate hidden. Recovery clocks reset on every
+  deliberate-pause exit (needFreshProbe incl. pre-drawn, black/misalign
+  recovery). failCapture/VD-fail stop recheck repeats bounded ~20s
+  while vdCreating (hung creation was zombie bubble).
+- EGL alpha-0 fallback: pre-drawn alpha floor + initial window capped
+  0.10 until eglAlphaOk proven (opaque-black clear at full alpha was
+  dark sheet); stale tick raises once proven.
+- Wet flicker: reflection max-term weights by distance not tap index
+  (smear MQ +33%/LQ +60%, streak +25% brightening on tier step-down);
+  mirror kernel 3->9px (sharp screen-anchored sign swam on ground);
+  charZone cut 0.35->0.55 (dark coat kept ~73% reflection).
+- Visible/flicker: halo clamp capped 0.09 (max-slider Nyquist ~3.9x);
+  sharpen deadzone luminance-scaled (dim texture erased); bloom knee
+  0.45->0.60 (neon core clipping).
+- Heat/governor: denoise reuses blur cross taps (-4 fetches/px,
+  identical output); governor no step-up at cap 28-38ms+pickup>8ms
+  (overlay-caused 60->30 read light; native-30 unaffected); backoff
+  resets on clean probe expiry (~30s recovery); denoise return
+  0.04->0.08 (Nyquist overshoot after LQ exit); tier/alpha fades
+  settle-redraw on static scene; LQ temporal 8->5.5 cardinal ring
+  (walking blend collapsed hot).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 md5 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest. Deferred: reflection prefilter pass, governor
+  45fps blind spot (phone logs), wet wall mask without depth,
+  slider top dead-range remap (look judgement on phone).
+  Phone verdict Muhammad's when built: first-frame single-app Silver
+  Palace, static return after hidden/compare/thermal, thin-sign wet
+  flicker, coat/wall reflections, dim detail, neon signs, FPS/heat.
+
+## v18 overnight round 21 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- First-frame P1: alpha 0.10 circular gate — if HyperOS defers the GL
+  surface at alpha 0.10, EGL-alpha proof never arrives and nothing
+  changed. Alpha now escalates 0.10 -> 0.35 at 4s -> full at 8s only
+  while cachedSurface==null and nothing drawn (no dark-sheet risk),
+  driven by the stale tick. Bind-failure rescue no longer no-ops:
+  failCapture clears boundSurface so renotify actually rebinds.
+  Visibility-return and frame-proven resurrection forceRebind a
+  recreated surface immediately (static game sat at alpha 0.10 ~15s).
+  Manifest configChanges += density|fontScale|locale.
+- Wet flicker: softHi knee 0.03 -> 0.015 with 0.85 gain (dim-source
+  elasticity 1.6 -> 1.27, dim reflection +8%, bright -13% softCap-
+  bounded); puddle flatness ramps widened/coeffs lowered (texture
+  phase walking swung puddle weight 40-60%).
+- Flicker pops: impulse suppression fades with uDenoise (branch-off
+  at 0.06 jumped sharpening 2.86x in LQ flip); CAS dither-only branch
+  scales uCas*4 continuous with main branch (25x grain jump at 0.01);
+  alphaComp cap 1.6 -> 1.35 (negative old-frame ringing at low alpha)
+  with fast attack on alpha raise.
+- Heat/governor: resume hitch no longer poisons draw/pickup EMA
+  unclamped; light step-up guard widened cap 28-38 -> 28-50ms with
+  pickup>8 (overlay-caused 20-30fps read light and stepped UP).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter pass, governor probe-down/phone logs,
+  hung capture-worker abandonment, no-surface view recreation,
+  mirror-fold smoothing, slider top dead-range remap.
+  Phone verdict Muhammad's when built: first-frame single-app Silver
+  Palace, alpha escalation, static return, thin-sign/dim wet flicker,
+  LQ flip pops, FPS/heat, bubble/panel.
+
+## v18 overnight round 22 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Fail-open P1: stale tick 0.10 alpha floor applied to drawn sessions
+  with recreated surface, defeating hidden/black/compare fail-open
+  (10% frozen sheet over other apps). Floor now pre-first-frame only;
+  hidden callback same. visibleSinceMs reset per session. Home status
+  names ghost/probe/surface-recreate pauses instead of claiming working.
+- Wet/HUD: hudAt excludes centre-bottom skill icons and top-corner
+  minimap/quest HUD as reflection sources (mirror reached y~0.88).
+  Wet slider 0 now cuts smear to 25% (was ~49% total reflection kept);
+  wet=1 Silver Palace unchanged.
+- Audit quantified: grading at defaults is strong (+18..28/255 midtone
+  displayed); if still invisible, cause is alpha/capture gating or
+  85% capture softness, not weak constants. Deferred root fixes:
+  reflection prefilter pass (thin-sign lattice strobe), ground/depth
+  puddle gating (walls/coats reflect), governor GPU-load signal,
+  temporal ring gaps at walking pans, bloom halo pass.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Phone verdict Muhammad's when built: first-frame single-app Silver
+  Palace, visible effect at defaults, wet slider dry, HUD reflections,
+  walking/running flicker, FPS/heat, bubble/panel.
+
+## v18 overnight round 23 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Wet P1: mirror is the ONLY foreground reflection (smear/streak taps
+  land on dark ground below y~0.5) and uSpark gate zeroed it in
+  LQ/thermal-SEVERE (22/255 -> 0 hot). Mirror kept in LQ
+  (mix(0.85,1.0,uSpark)), coeff 0.15->0.22, bottom fade 0.16->0.06
+  (nearest puddles weakest), charZone cut 0.55->0.30 all terms
+  (centre band halved world reflections crossing centre).
+- Heat: HQ streak 10 taps stride9 -> 6 stride15, same 90px reach,
+  distance weights/divisor rescaled (145->125 fetches/wet px, funds
+  LQ mirror); sSpark fade-down 0.08->0.16 (streak taps ~0.8s into LQ).
+- Flicker: temporal stack too weak in walking rain (a=0.225, noise
+  x0.80; running 0.101): varCut 0.35->0.18, wet cut 0.12->0.06,
+  diff exponent 8->6.5 (walking a~0.315, clamp bounds ghost).
+  Impulse gain 1.53x: imp 0.65->0.85, dbW clamp scaled by imp.
+  Leaf/glass mask slopes halved (green flicker +-2.7->~1.1/255).
+- Visible: saturated blue neon clipped flat b>=0.75 at defaults:
+  sat highlight factor 0.55@0.70-1.0 -> 0.80@0.55-0.95, GT mix
+  highlight-only +0.18 (gradation to near-white, shadows unchanged).
+- Governor: severe-heavy dwell 45->15 (shed to LQ ~1.7s), cooldown
+  180->90, backoff dwell cap x1.33, light dwell accumulates during
+  probe (step-up still gated): LQ->HQ recovery ~26s->~14s.
+- First-frame P1: sleep/wake killed healthy sessions (overdue stale
+  tick vs pre-sleep clocks; watchdog tries counted sleep). Gap +
+  isInteractive guard, hidden/session clocks shifted, recovery
+  clocks reset, fresh probe on wake. Stuck-hidden + no-surface
+  defeated round-21 alpha escalation (deliberateHidden gate):
+  hiddenOnly path escalates/renotifies, surface-ready posts alpha
+  back to 0.10 if still hidden pre-drawn.
+- Bubble label AI/AI... 1Hz flip pre-drawn render-hidden fixed;
+  deliberate-pause poke throttled; vdFailed/stopping alpha choke
+  a=0; holder size + renderHidden before addView (GL race);
+  home status + watchdog toast name first-frame stage.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter pass, VD capture-pause during
+  thermal/hidden (heat), detached-panel clearPanelRefs, governor
+  45fps blind spot (phone logs), settling-redraw 60Hz throttle.
+  Phone verdict Muhammad's when built: foreground wet reflection
+  incl. hot/LQ and centre, walking-rain flicker, neon gradation,
+  sleep/wake resume, stuck-hidden first frame, FPS/heat, bubble.
+
+## v18 overnight round 24 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Stuck-hidden P1: lost visibility callback + static Silver Palace menu
+  left enhancement alpha-0 indefinitely (exact v16 symptom) with bubble/
+  panel alive. Panel now shows «أنا داخل اللعبة — أظهر التحسين» only
+  while contentState==2; tap restores visibility state, fresh probe,
+  60s preview grant, rebind if surface recreated, ghost suppression.
+- Visible/dark: GT toe scaled down in dark rain shadows (lift was
+  clawed back), alpha-comp gamut floor 0.5->0.75 both passes (delta
+  delivery 87.5%->93.8% highlights, dark delta up ~50%).
+- Flicker: temporal retention exponent capped 1.5 (30/20fps blend
+  collapsed by design, net flicker ~2.2x source); pick penalty halved
+  (perfect 11px running match lost to centre diff 0.055); LQ dither
+  amplitude was 125x under quantisation, now full +-0.5/255 continuous
+  with CAS fade; surface recreate resets dtSmooth/probe/cooldown.
+- Wet: puddle flatness wet-weighted (texture-phase swing -34%->-14%,
+  dry unchanged); foreground mirror bottom fade 0.06->0.025 (only
+  reflection at screen bottom was 0.07); hudAt exact fast path
+  (65 smoothsteps/px saved HQ wet); streak taps stop 13f into LQ.
+- Heat/governor: dwell truly accumulates during cooldown/probe
+  (short-circuit kept it 0; LQ->HQ recovery 18.5s->12s); temporal
+  quality capped by frame rate (-8..20 fetches/px at 24/20fps).
+- Capture honesty: overlay alpha update failures counted/logged,
+  10 consecutive -> toast + stop (was silent zombie); mid-session
+  obscuring-cap drop below 0.6 toasts once/min; EGL alpha-0 surface
+  appearance caps alpha pre-drawn in visible state too (black flash);
+  VD DPI mismatch retried; home status amber while hidden/black/
+  thermal/no-frame; waiter failure toast gated on not running;
+  manifest configChanges += layoutDirection|keyboard|colorMode.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; workflow YAML parses;
+  keystore .b64 md5 == keystore. Models still NOT bundled, exact
+  DLSS5 impossible, panel/home honest.
+  Deferred: frame-available HandlerThread, listener registration
+  retry, bubble corner dead zone, panel-open ghost, reflection
+  prefilter pass, governor 45fps blind spot (phone logs), signing
+  key in repo (Muhammad decision).
+  Phone verdict Muhammad's when built: stuck-hidden recovery button,
+  dark rain street detail, 30fps flicker, foreground wet reflection,
+  LQ banding, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 25 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- First-frame alpha: two branches never escalated past 0.10 (bound
+  surface + unproven EGL alpha; recreated surface in drawn session) —
+  if HyperOS defers composition at 0.10, effect <=13% of intended or
+  zero (v16 symptom class). Bounded 0.35 pulse after 8s (recreated:
+  only with EGL alpha proven; pre-first-frame full only with no
+  surface, no dark-sheet risk).
+- Watchdog tries reset in resetRecoveryClocks (deliberate-pause exit
+  could be stopped within 6s by old tries); alphaFailCount reset per
+  session + on no-op alpha; panel reopen syncs stuck-hidden recovery
+  button immediately (was up to 5s lag); black-capture status now
+  hints close-panel-to-recheck while recovery held panel-open.
+- Wet foreground: smear/streak taps below y0.10 sampled dark ground
+  (60 HQ fetches/px, zero add) — gated + fgFade 0.10-0.28; mirror
+  single tap (blurred blob) became vertical 3-band (+-18px) streak
+  elongation, funded by the gate. sampSoft hx capped 2.5px (11px
+  kernel diluted small-sign reflection to ~49%).
+- Puddle: grass pud 0.97 -> green-exclusion factor (asphalt
+  unchanged); charZone widened 0.06-0.16, cut 30%->45% (dark coat
+  pud 0.92; colour alone cannot separate coat/asphalt, honest limit).
+- Visible detail: impulse floor 0.15->0.30 (finest texture gain
+  ~0.70->0.94, still <1); skin relight halved + highlight fade
+  (pale face clipped in RGBA8).
+- Flicker/heat: LQ temporal 5.5-diag ring -> 8px cardinal (running
+  pan candidate when hot, same 20 picks). Audit quantified grading
+  at defaults strong (+22/255 midtone); invisibility = gating/alpha,
+  not constants. Deferred: thermal-MQ shed staircase, reflection
+  prefilter, governor 45fps blind spot (phone logs), AI residual
+  motion gating before any model bundling.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML/YAML well-formed; keystore .b64 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest. Phone verdict Muhammad's when built: visible
+  effect at defaults, foreground wet streaks, small-sign reflection,
+  grass/legs reflections, running flicker hot/LQ, first-frame,
+  FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 26 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Wet flicker: mirror 3-band weights 0.5/0.25/0.25 comb strobed thin
+  signs ~10/255 foreground walking -> equal 1/3 bands (flat kernel,
+  uniform response unchanged). Mirror foreground-only fade y0.35-0.55
+  + fetch gate y<0.58: mid-screen smear+streak+mirror triple-count
+  saturated softCap (+55/255, gradation compressed), heat saved.
+- Visible: dark asphalt lum only +5.5/255 defaults -> GT toe floor
+  0.55->0.40. Foliage +40/255 cartoon -> leaf green add 0.05->0.03.
+  Audit: grading strong midtones (+26..32/255); invisibility =
+  alpha/capture gating, not constants.
+- Heat/governor: light guard cap>28 -> >19ms: overlay-caused 60->45fps
+  read light and stepped UP into the loss; guard blocks step-up only,
+  no forced step-down/native trap.
+- Capture P2: alpha-fail stop was synchronous inside setOverlayAlpha,
+  cleanup nulled view/showBtn then panel callers NPE-crashed -> deferred
+  generation-tagged stop. Bound-surface-invalid recovery lacked
+  deliberate-pause exemptions (thermal-cool session killed while
+  paused) -> exempt + fresh recovery clock. Static preview grant
+  missing panel close/bubble+panel drag/panel-open-under-ghost ->
+  grantPreview(30000), closing/dragging no longer vanishes effect.
+- Alpha cap hysteresis stranded <=0.02 deliberate-hidden forever
+  (0.01->0.03) -> threshold-crossing update. renderHidden true->false
+  transition pokes (black/misalign/geometry/vdFailed recovery raised
+  alpha over transparent surface, static invisible). Watchdog
+  screen-off guard (no tries/toast/stop while non-interactive).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); shader validator
+  caught an unbalanced paren in this round's own mirror edit, fixed,
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML/YAML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter lattice (smear/streak mx 2:1 strobe),
+  ground/depth puddle gating (bright sky/walls self-reflect),
+  governor GPU-load signal/phone pickup logs, MQ temporal tap shed,
+  capture 85% softness A/B, screen-off stale-tick clock shift.
+  Phone verdict Muhammad's when built: visible effect defaults/dark
+  street, foreground thin-sign wet flicker, mid-ground reflections,
+  foliage, 45fps governor, static panel close/drag, thermal resume,
+  FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 27 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Governor P0: blind to overlay-caused 60->45/30fps (submit CPU-only,
+  pickup ~half interval under threshold, HQ held halving fps until
+  thermal). Heavy now includes cap 19-50ms + pickup>0.6*cap +
+  entry>0.9*cap sustained dwell; native idle pickup ~0 unaffected.
+- Wet mirror geometry: fold mapping duplicated same sign at y0.18+0.31
+  with derivative-jump swim -> single monotonic compressed mirror
+  mSrcY=0.62+(0.58-y)*0.55, source fade retuned, hudAtM exempts mirror
+  source from top-corner minimap exclusion (side signs x0.44) while
+  bottom/centre HUD stays excluded.
+- First-frame/static: fullscreen single-app never proven, static pause
+  menu stale-hid effect at 60s -> visible-content cap 180s regardless
+  proven. Geometry-misalign retry periodic in stale tick (lost resize
+  callback was alpha-0 whole session). Deliberate-hide alpha floor
+  0.10->0.02 sheet; screen-off setOverlayAlpha(0) no longer re-raised
+  to full pre-first-frame.
+- Audit quantified: grade visible at defaults if alpha reaches 0.75
+  (+18-23/255); invisibility = alpha/gating/capture-softness, not
+  constants. Deferred: reflection prefilter pass (thin-sign lattice,
+  heat), alpha 0.75 vs cap-0.01 + capture 85 vs 100 A/B on phone,
+  temporal pick/crossfade, pass/resolution heat shedding, stuck-hidden
+  prompt, governor phone pickup logs.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Phone verdict Muhammad's when built: visible effect defaults, static
+  pause menu >60s, foreground wet signs centre/edges, 45fps governor,
+  walking/running flicker, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 28 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Visible dark: grade was midtone-only (dark street lum 0.05-0.10 moved
+  <=2/255, lift only cancelled contrast crush). Shadow lift x1.6 with
+  near-black gate, cap 2.2->1.4 (max endpoint unchanged): +3.7/255 at
+  lum 0.10 defaults. Wet albedo darkening -0.12*wet*pud (reflection
+  contrast, bright concrete -6.7/255). Saturated neon saturation scaled
+  by satv (minor channels crushed -16/255 at max 0.6).
+- Flicker: wet smear/streak tap positions nested subsets of HQ across
+  tiers (flip popped 11-16/255, could brighten on step-down); temporal
+  fps quality cap hysteresis (hovering 24/33fps flipped picks ~7/255);
+  denoise/blurW gate continuity fades.
+- Heat: softHi one division (32->16 div/px wet); cross-only sigma all
+  tiers (-4 fetches HQ/MQ, tier-consistent clamp); mirror fetch gate
+  0.58->0.55.
+- Capture P1: screen-off ticks defeated wake reset (healthy session
+  killed on wake) -> screenOffSeen in stale+watchdog. Fullscreen
+  single-app never proven -> hidden while interactive+unlocked proves
+  it (ghost suppression/black-hold/misalign now correct). First-frame
+  alpha escalation clock from game-visible, not consent. Deliberate-hide
+  alpha floor 0.02 in hidden/surface-ready paths. Visibility posts
+  recheck state (quick hide/show closed panel). Panel/bubble drag ghost
+  suppression. Stray-frame resurrection requires fresh frame. Panel tap
+  guard 400->100ms. Manifest configChanges += navigation|touchscreen|
+  mcc|mnc.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter lattice, ground/depth puddle gating,
+  governor GPU-load/phone logs, letterbox alpha mask, bubble corner.
+  Phone verdict Muhammad's when built: dark street visible effect, wet
+  contrast, neon, tier-flip flicker, sleep/wake, single-app ghost,
+  FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 29 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader; capture/first-frame), priority
+fixes local. versionCode stays 18.
+- Capture P1: hidden+drawn stale cadence 5s vs 2.5s frame-freshness
+  window — lost visibility callback + static menu missed resurrection
+  ~50% (exact v16 symptom). Cadence 2s guarantees a tick in window.
+  Probe-fresh deadline restore now posted at 1.85s (was up to 5s lag);
+  compare-off recovery honours uiMovedWhileHidden ghost suppression;
+  bubble long-press overdue guard 900->1600ms (main stall during hold
+  made it dead while held).
+- Wet: sampSoft hx 2.5 overlay px = 3.33 display px reflected thin
+  vertical signs as 3 ghost stripes walking -> 1 display px (peak/
+  valley 0.625/0.469). hudAtM was identically 1.0 for mirror sources
+  (y0.64-0.94): minimap core reflected ~37/255 in foreground puddles
+  -> mapHud term x<0.16 only, per-band mask. Puddle wall fade
+  y0.52-0.66 (dark facade ~18/255 fake reflection at y0.60 halved+).
+- Visible: bloom blurW knee 0.60 = zero halo + inner contour band
+  crawling walking + small lamps 0 -> mc knee 0.35 gain 0.10, same
+  uniform peak. Shadow-lift gate 0.015-0.09 was ~1% where needed
+  (lum 0.01-0.035 crushed near-black) -> gate 0.002-0.02, vec scaled.
+- Governor: probe-revert dwell shared with light dwell — after
+  step-up any single qualifying frame reverted (sustained 45 was
+  effectively 1 frame, ~13s tier oscillation walking into heavier
+  street). Separate govProbeDwell, decays on non-qualifying frames.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO (thin-sign vertical strobe +
+  -47% wet fetches, quantified design in audit; big GL change needs
+  careful round), temporal second-best pick blend, screen-off clock
+  accounting, singleAppProven delayed proof, governor phone logs.
+  Phone verdict Muhammad's when built: visible effect defaults/dark
+  street, static-menu return, foreground wet signs/minimap, bloom
+  lamps, walking tier stability, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 30 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Governor P0: exact 2:1 saturation pickup=0.5*cap missed round27
+  0.6*cap heavy clause (60->45/30, 120->60 HQ held halving fps; cap=50
+  read light, stepped up). Closed-loop trial step-down: sustained
+  neither-state cap19-50 pickup>0.4cap entry>0.9cap 10s -> step down,
+  revert+exp backoff if cap/entry don't improve >12% in 5s (native
+  game), keep if they do. Backoff cap 2->4, dwell multiplier to 2.
+- Flicker: wet smear/streak mx term common-subset taps only (HQ-only
+  taps popped thin-sign reflection ~13/255 on tier flip); ratio-based
+  imp (absolute bands amplified isolated glints 1.4-2.1x pre-temporal,
+  texture keeps imp~1); temporal pick penalty 12e-6->3e-6 (perfect
+  11px match lost to centre); CAS dither floor 0.85 (dip to 0.2 mid
+  LQ fade returned banding transiently).
+- Capture: stuck-hidden static scene alpha 0.02 forever with only
+  panel-button recovery and nothing pointing to it -> 15s bubble
+  badge + toast naming «أنا داخل اللعبة» (was 90s wrong advice);
+  watchdog/panel wording no longer says open the game when content
+  known-visible (v16 complaint); repeated visible callbacks no
+  longer reset watchdog/alpha-escalation clocks (real transition only).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO (lattice strobe + heat), temporal
+  ring swap under fps cap/second-best, wall puddle gating, alpha-comp
+  cap A/B, capture 85% softness A/B, screen-off clock accounting.
+  Phone verdict Muhammad's when built: visible effect defaults, 45fps
+  governor trial, tier-flip wet pop, glint shimmer, stuck-hidden badge,
+  walking/running flicker, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 31 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Capture P1: round-30 stuck-hidden «AI\n؟» badge was erased by the
+  renderHidden/age label resets within one tick (same tick when drawn+
+  static); badge and static-first-frame «AI\n•» now exempt while their
+  state holds. Home/watchdog «open the game» wording replaced with the
+  panel phrasing (stuck-hidden inside Silver Palace repeated the v16
+  complaint); home now flags overlayAlpha<0.6 instead of claiming
+  working at 0.35. Panel status minLines=2 (1Hz relayout height jump).
+- Governor cycle: light-dwell backoff cap 2->4 (borderline HQ/MQ cycled
+  every ~13-18s), trial step-down honours govCooldown, trial backoff
+  persists across sessions in-process (native-30 quality pops repeated
+  every restart), expiry with the other remembered governor state.
+- Heat: LQ mirror shed its two side bands (15 fetches/px never shed;
+  centre band crossfaded by uSpark, -10 fetches/px hot, no pop).
+- Wet/visible: softHi dim response +13% at source 0.15 with lower
+  elasticity (3.7->2.6, bright 0.8 unchanged; simulated 8.3->9.5/255);
+  reflection saturation gamut-clamped at zero (minor-channel hue
+  clipping); wet lift neutralised and non-ground factor 0.35->0.55
+  (dark facade change was +2/255 blue veil, now +4-5 neutral), blue
+  tint 0.38->0.30.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); shader validator
+  caught a double-star syntax error in this round's own mirror edit,
+  fixed, Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore. Models
+  still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO, temporal second-best/centre age,
+  wall puddle gating, alpha-comp/capture-85 A/B on phone, drag binder
+  throttle, letterbox offset (verify content dims first), governor
+  phone pickup logs, slider top-end saturation.
+  Phone verdict Muhammad's when built: visible effect defaults/dark
+  facade, dim neon wet reflection, stuck-hidden badge/recovery wording,
+  governor tier cycling, LQ foreground mirror/heat, FPS/heat,
+  bubble/panel, install/open.
+
+## v18 overnight round 32 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- First-frame P1: recovery toggles (compare/strength/thermal/black)
+  reset visibleSinceMs, starving alpha escalation at 0.10 indefinitely
+  (exact "nothing changed" shape) -> split from resetRecoveryClocks.
+  Flapping GL surfaces reset 15/45s recovery deadlines forever ->
+  preserve while undrawn. boundSurface leaked across sessions ->
+  cleared reset+cleanup. forceRebind re-reads latest surface in worker.
+- Governor cycles: HQ-arrival backoff reset defeated cap (12.75s
+  cycle) removed; trial-keep now holds step-up+dwell 60s (was back up
+  6s later, 16s pop cycle); probe/trial cleared on gap + recreate
+  (stale pause-menu baseline reverted tier in 0.75s).
+- Wet/flicker: MQ smear mx included 14px tap HQ excludes (tier flip
+  brightened 16.5/255), MQ/LQ streak mx included 90px (HQ stops 75)
+  -> mx intersection all tiers. hudAt map ramp narrowed 0.14-0.24 ->
+  0.10-0.16 (side-sign reflection ramped 4.5x turning).
+- Heat/flicker: LQ denoise floor 0.25 (0 saved no fetches, Nyquist
+  shimmer +53%); temporal retention exponent continuous (5x blend
+  alternation at 15fps jitter).
+- Audit quantified: grade visible at defaults if alpha reaches 0.75
+  (+14..23/255 midtones, dark ground +6-7); invisibility remains
+  alpha/gating/capture-softness, not constants.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO, alpha/capture-85 A/B on phone,
+  governor phone pickup logs, first-visible callback tracking,
+  home starting-state label, panel status refresh on open.
+  Phone verdict Muhammad's when built: visible effect defaults/dark
+  street, first-frame alpha, tier-cycle flicker, wet tier-flip,
+  walking/running flicker, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 33 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Capture: quick hide/show (<2s, lost visibility callback, static return
+  frame before hide+2s) stayed stuck hidden forever — resurrection now
+  accepts frame >hide+300ms once hidden>2s, age<4s. Hidden pre-first-frame
+  escalation raised fullscreen window to full alpha over launcher — capped
+  0.02 while hidden. Wake shifted hidden/session clocks but not
+  visibleSinceMs (alpha over-escalation) — shifted too. Misalign/geometry
+  recovery ignored uiMovedWhileHidden (captured bubble ghost) — now
+  suppresses like other recoveries.
+- Wet/visible: softHi threshold cliff zeroed dim saturated signs
+  (max~0.14, +0.6/255, pop walking) — effective threshold x0.55, coeff
+  0.62->0.58. Foliage green +31/255 cartoon — leaf add 0.03->0.018.
+  Audit quantified grade visible at defaults if alpha 0.75
+  (+15..32/255); alpha 0.10 = +2..3/255 = v16 verdict. Constants are
+  not invisibility cause; alpha/gating are.
+- Governor asymmetry: probe-revert needed >12% regression (60->55fps
+  step-up kept), trial-keep needed >12% improvement (45->50 rejected,
+  backoff doubled) — now 6% revert / 5% keep.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest.
+- Deferred: reflection prefilter FBO (lattice gaps 0.8-6.3px, heat),
+  temporal angular coverage/second-best pick (2-4px residual walking/
+  running), below-LQ shed, saturated-60 governor trial, alpha/capture
+  A/B on phone, fullscreen single-app proof, surface-ready alpha hold.
+  Phone verdict Muhammad's when built: visible effect defaults, quick
+  hide/show return, dim neon wet signs, foliage, governor tier
+  stability, flicker walking/running, FPS/heat, bubble/panel,
+  install/open.
+
+## v18 overnight round 34 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Flicker P1: spark/sharp tier fades progressed invisibly on static
+  frames (mode-2 history redisplay, ~61 CAS frames heat) then popped
+  4-14/255 on resume -> route through settling preview mode 1.
+  Claimed-but-absent fixes restored: streak wiggle phase 12.566->3.0,
+  skin reflection gate (1-pud) (warm concrete holed reflections).
+- Wet visible: vertical reflection hump coeff fg0.22/mid0.68/horizon
+  0.13 pumped walking -> profile mix 1.35->0.70 (fg0.30/mid0.48).
+  Heat: puddle pow(ground,0.6) per px -> polynomial approx.
+- Governor: light/trial dwell hard-reset on one non-qualifying frame
+  starved recovery/trial in borderline walking -> decay instead.
+- Capture: bubble-drag UP ghost survived panel-open (CANCEL was fixed,
+  UP was not); stale toast fired during deliberate-off states with
+  wrong advice and consumed the genuine toast -> overlayWant gate;
+  geometry-misalign recovery kept watchdog/surface clocks (next tick
+  could stop healthy session) -> reset clocks + preview; wake raised
+  pre-sleep frozen sheet -> alpha 0 before fresh probe; static-first
+  -frame dot signalled working while black/misalign-hidden -> gated.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); shader validator
+  caught a comment-boundary break in this round's own skin edit, fixed,
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore. Models
+  still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO, MQ sparse-smear divisor pop,
+  MQ SFU heat, governor dead-band timeout, temporal low-slider heat
+  cliff, preset refl foreground, alpha/capture A/B on phone.
+  Phone verdict Muhammad's when built: visible effect defaults,
+  foreground/mid wet reflections, static tier-fade resume, governor
+  recovery walking, bubble drag panel-open, sleep/wake, FPS/heat,
+  bubble/panel, install/open.
+
+## v18 overnight round 35 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Heat: hudAt/hudAtM exact fast paths widened (grid-verified diff 0;
+  wet-region smoothsteps ~67->15/px, -78%, zero visual change).
+- Governor: probe/trial verdicts now use pickup (vsync-locked
+  saturation cap/entry pinned, pickup +9ms, HQ held forever; trial
+  pickup-only improvement reverted+backoff). Light threshold cap
+  11->10.5 (dead band was zero at native 30fps, +-0.2ms noise cycled
+  tier ~18s walking).
+- Flicker/wet: thermal fade reroutes mode-2 static redisplay at
+  |sThermal-tThermal|>0.03 (progressed invisibly, popped on resume);
+  LQ streak gate closure faded via smoothstep (pop up to 2.5/255 at
+  max sliders, HQ bit-identical).
+- First-frame/capture: f=-1 hidden-alive FPS posts reset
+  surfaceRecoveryTried ~1/s (forceRebind loop, 45s stop unreachable,
+  alpha 0.10 zombie) -> reset only f>=0. Black/misalign counters
+  primed at start (first frame full alpha, one probe trips, normal
+  scene unaffected). First visible callback after lost hidden resets
+  escalation clock + FPS badge. Obscuring-cap change applies
+  pre-first-frame immediately (was up to 1s touch-drop/alpha-floor).
+  probeFresh/surfaceReady/surfaceRecoveryTried volatile.
+- Audit notes not applied: alpha choke raising low requests is the
+  deliberate anti-circular-lock escalation (visible-effect priority);
+  wet slider already inits from view.wet on rebuild (preserved).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO, CAS alpha-comp double-count A/B
+  on phone (correctness vs visible sharpness), dry-preset puddle maths,
+  GT branch SFU, bubble corner dead zone, governor phone logs.
+  Phone verdict Muhammad's when built: visible effect defaults,
+  first-frame/black sheet, recreated-surface recovery, tier stability
+  vsync/native30, wet LQ fade, walking/running flicker, FPS/heat,
+  bubble/panel, install/open.
+
+## v18 overnight round 36 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Visible/wet: audit simulated defaults NOT subtle (+7..22/255 grade,
+  wet reflection 13-50/255 if alpha reaches target); invisibility is
+  alpha/gating state, not constants. Streak reach 90->144 display px
+  same fetches (dy=stride/2, decays/divisors rescaled HQ 3.087 MQ
+  2.919, mx intersection kept) — signs above a puddle contributed
+  nothing at 3.3% of screen height. Puddle blue ramp widened
+  (-0.14..0.10, floor 0.62/0.70): mask flicker + warm-puddle penalty
+  down. charZone cut 0.45->0.30, x ramp widened (centre-crossing
+  reflection pumping panning). Preset edge now seeds wet inside
+  EnhanceView too (service already did; bare switch ran Silver dry).
+- Heat/governor: MQ sheds streak/mirror-bands/sparkle like LQ
+  (tSpark HQ-only + streak gate quality>1.5; MQ 108->~73 fetches,
+  smear comp keeps uniform reflection, foreground -12% sim).
+  Governor dead zone pickup 8-13.2ms at native 30fps was neither
+  heavy/light/trial (remembered LQ never recovered, HQ never shed):
+  light guard pickup>max(8,0.4cap), HQ trial pickup>8, step-up
+  probe decides. Temporal search fast-attack cap 1.15->1.5x
+  dtSmooth (60->30fps rings 30% small, blend collapse ~3 frames).
+- First-frame/capture: visible transition pre-first-frame now raises
+  alpha immediately (sat 0.02 until stale tick, exact nothing-changed
+  window); watchdog re-arms only on hidden->visible transition
+  (repeated callbacks deferred it forever); hidden toast 15s only
+  if a frame was drawn, 35s if never drawn (game still loading —
+  toast fired in-game, v16 interruption class).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore; streak divisors recomputed exact. Models still NOT
+  bundled, exact DLSS5 impossible, panel/home honest.
+  Deferred: reflection prefilter FBO, horizon-aware mirror, smear
+  reach stretch (do not stack blindly with streak), alpha/capture
+  A/B on phone, governor phone pickup logs, MQ sparkle split-uniform
+  if glints matter warm.
+  Phone verdict Muhammad's when built: visible effect defaults,
+  wet streak reach/foreground MQ, governor dead-zone recovery,
+  first-frame alpha on game entry, loading toast, flicker
+  walking/running, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 37 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Governor heavy∩light overlap (cap>42ms, draw 7-10.5ms) cycled MQ
+  burst/pop every 12-48s at native ~20fps -> light requires !heavy.
+- MQ/LQ wet smear comp 1.8x brightened uniform reflection +6% while
+  far-sign streak died (tier-flip pop sign depended on distance) ->
+  comp 1.45x.
+- Watchdog: first-ever visible callback (prev 0) did not re-arm, so
+  entering game at t44 toasted inside game at t45 -> re-arm prev!=1.
+- Geometry-misalign was permanent zombie (lost resize callback, probe
+  clear blocked, no recovery button) -> showBtn appears and clears it,
+  probe re-decides.
+- Wake heartbeat could stop session before fresh-frame chance ->
+  visible clock reset + 15s preview grace on wake.
+- Audit quantified defaults visible if alpha 0.75 (+7..30/255 grade,
+  wet +14..55/255); alpha 0.10 = +1..4/255 = v16 verdict. Constants
+  not invisibility cause; panel status alpha% is phone A/B key.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: temporal diagonal candidates, saturated-60 trial,
+  capture-scale heat shed, frame-listener thread, stale rebind/stop,
+  black panel-open recovery, alpha/capture A/B on phone.
+  Phone verdict Muhammad's when built: visible effect defaults +
+  panel alpha%, wet tier-flip, governor native-20fps, watchdog entry,
+  geometry recovery, wake, flicker walking/running, FPS/heat,
+  bubble/panel, install/open.
+
+## v18 overnight round 38 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Governor memory: expiry measured from last tier CHANGE, so 10min
+  steady LQ + restart 20s later discarded memory (HQ burst, ~2.3x LQ
+  fetch load, two pops) and qualityTier claimed old tier. Stamp on
+  detach + constructor, sync qualityTier.
+- Thermal-MQ phantom steps: governor ran uncapped govTier under MQ
+  cap — heavy 2->1 shed nothing (extra dwell hot), light probe erased
+  backoff, trial poisoned trial backoff to 8x (~80s dwell). Clamp
+  effective tier, block light/trial while capped.
+- Wet/flicker: MQ/LQ thin-sign foreground mirror was ~2.1x HQ
+  (tier flip +9.7/255 pumping); HQ band floored at 0.75*centre
+  (uniform unchanged, HQ sign reflection stronger). Thermal-LQ snap
+  zeroed denoise defeating round-32 floor (max Nyquist + ~53 static
+  settling redraws hot) -> snap s=t=0.25. CAS fade ctrlDt cap kept
+  taps 1.85s at 10fps/two-stage pop -> lerpK. softHi exact
+  one-division algebra (numeric-checked, wet HQ divisions halved).
+- Capture/first-frame: geometry recovery button looped forever
+  (needFreshProbe->adopt re-tripped stale dims) -> manual override
+  for current dims, cleared on genuine resize; panel-open showBtn
+  geometry visibility. Watchdog re-armed centrally in
+  resetRecoveryClocks (deliberate-pause recovery toasted in-game
+  within 6s). Wake no longer resets undrawn alpha escalation to
+  0.10 nor expires hidden caps from screen-off time. Ghost
+  suppression not-before +100ms (in-flight pre-move frame ended it),
+  grantPreview cannot lower it, UI move pre-first-frame recorded
+  and activated on first frame. Fail-stop incident token (old chain
+  killed rescued+refailed session). Repeated needFreshProbe no
+  longer extends alpha blank. Static dot clears on stale-hide.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note);
+  validate_shaders.py Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore; softHi algebra numeric OK. Models still NOT bundled,
+  exact DLSS5 impossible, panel/home honest.
+- Deferred: reflection prefilter FBO, temporal diagonal/second-best,
+  saturated-60 trial, capture-scale heat shed, alpha/capture A/B on
+  phone, governor phone pickup logs, puddle y>=0.66 exact row gate.
+  Phone verdict Muhammad's when built: visible effect defaults,
+  restart-after-heavy tier, thermal-MQ shed, wet tier-flip mirror,
+  geometry recovery, wake, ghost panel-close, flicker walking/
+  running, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 39 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Flicker: denoise imp factor stepped -16.8% sharpening at uDenoise
+  0.06 gate (slider/LQ exit) -> faded by smoothstep gate, db+dbW.
+- Heat/wet: streak taps ran y0.10-0.16 where fgFade <=0.11 -> gate
+  y>0.16.
+- Capture P1: manual geometry recovery re-tripped by probe misalign
+  (override only gated adopt path), recovery button then vanished ->
+  probe honours geoOverride, showBtn also on misaligned. Override
+  reset per session (leaked). Panel-open configuring pre-first-frame
+  watchdog exemption (135s kill). Black-loading toast 12->25 probes.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore. Models
+  still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: alpha 0.75 live ghost A/B phone, perimeter vignette,
+  puddle spatial structure/highlight wash, governor dead-zone pop
+  cycle/scene-change probe, pickup producer delay, singleAppProven
+  latch race, bubble show-fail feedback, home half-dead status.
+  Phone verdict Muhammad's when built: visible effect defaults +
+  panel alpha%, geometry recovery, panel configuring, denoise/LQ
+  flicker, wet, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 40 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Wet/flicker P1: round39 streak gate y>0.16 seamed reflections
+  3-5/255 (fgFade there is 0.259, not <=0.11) -> gate back to y>0.10.
+  Mirror thin-sign floor 0.75->0.85 mC: exact HQ/MQ tier invariance.
+  Temporal varCut faded in by gateDiff: retention jumped 22% at
+  diff=0.004 vs early-exit/preview (rain/foliage walking flicker).
+- Governor/heat: trial/probe verdicts under lowQ/thermalMq cleared
+  without verdict at any tier (backoff/hold poisoned up to 80s after
+  hot episode). 11px temporal ring kept to ~24fps (was shed at
+  29fps where motion largest). Streak taps shed at uSpark<=0.05,
+  CAS taps at uCas<0.03 (both outlived visual contribution).
+  AlphaComp fade reroutes mode-2 static redisplay (popped on resume).
+- Capture/first-frame P1: probe-misalignment recovery button was a
+  dead press / looped -> click clears misaligned + geo override.
+  Capture stall: one forceRebind per stale episode at age>20s
+  (frozen sheet up to 180s before); 180s stale cap only when
+  singleAppProven, whole-screen unproven 60s (all three sites).
+  Black loading: strong-bright probe bypasses 3s dwell (blanked
+  first ~3.2s in-game = nothing-changed window). Quick hide/show
+  resurrection gate 300->100ms. Watchdog toast suppressed when
+  content visible + surface bound (loading game; bubble/panel show
+  waiting). Working dot no longer preserved while render-hidden.
+  Recreated-surface alpha restore no longer waits stale tick.
+- Audit quantified defaults visible at alpha 0.75 (+17..26/255
+  grade, wet +19..42/255 mid-ground); alpha 0.10 = v16 verdict.
+  Constants are not invisibility cause; gating was.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible,
+  panel/home honest.
+- Deferred: reflection prefilter FBO, home half-dead status,
+  singleAppProven latch tolerance, ghost 2-frame rule, panel
+  status ordering, alpha/capture A/B on phone, governor logs.
+  Phone verdict Muhammad's when built: visible effect defaults +
+  panel alpha%, wet seam/tier-flip, black-loading entry, stall
+  rebind, recovery button, flicker walking/running, FPS/heat,
+  bubble/panel, install/open.
+
+## v18 overnight round 41 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Visible/flicker/heat: hidden period froze smoothed thermal/control
+  state (resume replayed transitions; cooled phone held LQ ~2s, heated
+  phone ran HQ wet taps ~0.65s) -> hidden snap. Settling/fade redraws
+  ran at vsync during 60-120fps capture (+69% wet fetches, governor
+  entry poisoned, tier step-down mid-transition) -> gated by capture
+  motion, 60ms delayed recheck for static frames. Near-black lift
+  gates read sharpened lum (4.5x slope cliff, crawling contour
+  walking) -> smoothed cLum, uniform grade unchanged. CAS cap bound
+  at defaults (no MODERATE sag) -> thermal factor on cap term.
+  Probe 820ms poke guarded by unchanged lastFrameMs.
+- First-frame/capture P1: delayed stale start could stopSelf a queued
+  newer consent (waiter dead 30s) -> pendingStart guard. Primed
+  misalign false-tripped on loading logo/pause rect (alpha0 + toast
+  in fullscreen game) -> bounds-area plausibility gate. Recreated-
+  surface f=0 sentinel throttled away (alpha0.10 up to ~1s) ->
+  throttle bypass. Visibility flap reset alpha-escalation/watchdog
+  clocks forever -> reset only first/real absence; quick return
+  primes black/misalign counters. Black recovery primes misalign.
+  Bubble/panel captured ghost trail during drag -> alpha0 while
+  dragging unproven, restore on snap-back/release suppression.
+  grantPreview no longer extends ghost deadline; staleRebindTried
+  reset per session.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore. Models
+  still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: hidden probe-only pass skip, near-black gate widening
+  A/B, reflection prefilter FBO, alpha/capture A/B on phone,
+  governor phone logs.
+- Phone verdict Muhammad's when built: visible effect defaults +
+  panel alpha%, resume after hidden/hot/cool, settling during motion,
+  near-black wet contour, first-frame/loading logo, drag ghost,
+  flicker walking/running, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 42 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- Governor heavy was non-monotonic in frame budget: native ~20fps
+  draw8ms trapped MQ (HQ wet ~3% time) while 24fps was light ->
+  draw threshold budget-scaled max(11,0.35cap), cap>42 clause needs
+  saturation evidence (pickup/entry). Trial hold/backoff survived
+  recreate/gap/long hidden (HQ delayed ~66s after cooling) -> hold
+  cleared on discontinuity, hold/backoff/cooldown cleared >30s hidden.
+- Heat: near-off strength ~0.02 ran ~131 fetches/px for ~1/255 ->
+  wet tap gates s01>0.02, Java bypass <0.04.
+- Wet flicker: smear average tier-exclusive taps popped 3.5-12.7/255
+  on tier flip (mx was fixed round30, avg not) -> HQ 21/35px weighted
+  uSpark divisor 4+2uSpark, MQ 14px weighted sharpF divisor 3+w,
+  uniform response unchanged.
+- Capture: round41 drag alpha-0 undone within 250ms/1s by FPS/stale
+  restore -> uiDragCount in overlayWant, bubble out-and-back drag
+  suppresses ghost (maxDist). Visibility flap re-armed first-frame
+  watchdog forever -> re-arm only first/real absence. Bind/surface
+  recovery restored alpha unprimed (dark/offset sheet 2-3s) -> prime
+  black/misalign counters on recreated-surface first draw.
+- Audit quantified defaults visible at alpha 0.75 (dark +6..13,
+  mid +13..27, facade +16..23, bright +24..27 /255); constants not
+  invisibility cause, gating/alpha is.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: toast queue stacking, panel position persist, reflection
+  prefilter FBO, alpha/capture A/B on phone, governor pickup logs.
+- Phone verdict Muhammad's when built: visible effect defaults +
+  panel alpha%, native-20fps HQ wet, resume after hidden/hot/cool,
+  drag ghost, first-frame flap, wet tier-flip, flicker walking/
+  running, FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 43 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- P0 round42 regression: bubble ACTION_UP never decremented
+  uiDragCount (only CANCEL did, duplicated) -> one bubble drag or
+  tap finger-roll (holdSlop<dist<tapSlop opens panel) leaked counter,
+  overlayWant alpha0 forever in whole-screen/unproven single-app,
+  exact nothing-changed with bubble FPS still showing. UP decrements
+  before ghost/restore, duplicate removed, panel/home status name
+  drag state.
+- Recovery blank: needFreshProbe waited normal 750ms probe cadence
+  (alpha blank 0.75-0.9s on return/compare/thermal/resurrection) ->
+  forceProbe next drawn frame, flag set before poke.
+- Wet down-flip pop: smear branch switched instantly HQ->MQ/MQ->LQ
+  before spark/sharpF fades (thin sign -4.4/-6.2 per255 one frame)
+  -> branch follows faded spark>0.05 / sharpF weight>0.05.
+- Governor trial-hold blocked step-up only: MQ re-trialled to LQ
+  10s after trial-keep, pop cycle -> trialZone requires hold<=0.
+- Heat: settling delayed poke ran full 3 passes during motion
+  (+28% GPU upper bound, history double-blend) -> poke only if
+  frame timestamp unchanged after 60ms.
+- Panel-open pre-first-frame watchdog exemption indefinite (dead
+  capture zombie while diagnosing) -> capped 600s. Static menu
+  bubble lost FPS/dot after 2.5s while sheet up -> keep AI dot
+  while overlay up. Preset/start toasts landed over game -> removed
+  (bubble/panel/home status carry it).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, temporal tier smoothing,
+  marginal-puddle tap cost, probe governor blindness, alpha/capture
+  A/B on phone, governor phone logs.
+- Phone verdict Muhammad's when built: bubble drag/tap then effect
+  stays, recovery blank, wet tier down-flip, trial pop cycle,
+  static dot, flicker walking/running, FPS/heat, install/open.
+
+## v18 overnight round 44 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- P0 panel split-touch drag leak: header finger lift arrives as
+  ACTION_POINTER_UP only (second finger on slider/close), uiDragCount
+  never decremented, alpha0 forever whole-screen/unproven single-app
+  with bubble FPS showing. PanelDrag tracks active pointer id, ends
+  drag on its lift; 60s drag-counter expiry safety in staleCheck.
+- Watchdog re-arms never stamped lastWatchdogMs: opening game ~31s
+  after consent misread gap as sleep, first toast/stop +45s late.
+  Stamp on every re-arm (resetRecoveryClocks, visible, start).
+- Stale pending probe (rendered pre-hide/compare/black) cleared
+  probeFreshNeeded and restored alpha unprobed (<2s window) ->
+  discardProbe flag set by needFreshProbe, consumed in readProbe.
+- Temporal MQ/LQ lost 11px outer ring exactly at low fps/fast motion
+  (sdt cap2, retention falls) -> swap 1px ring for 11px when
+  uDt60>2.2, same taps. Top-centre HUD mirrored ~40/255 into
+  foreground puddles -> hudAtM topCentre exclusion (fast path kept).
+- Heat: static settling redraws full passes at 60-120Hz -> 30Hz
+  throttle, dt-lerp converges same wall time.
+- Panel-open capture stall never rebound + stale toast over panel ->
+  rebind allowed panel-open, toast suppressed panel-open. Second
+  surface recreation near deadline killed 1s-old surface -> clock
+  restart capped 2 extensions. Geo manual override cleared by 1px
+  resize (re-trip+toast loop) -> tolerance max(8px,1%), override
+  follows small resizes.
+- Audit quantified defaults visible at alpha 0.75 (grade +6..29/255,
+  wet +17..48/255); constants not invisibility cause, alpha/gating is.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore. Models
+  still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: reflection prefilter FBO (HQ 131->~71 fetches/px, biggest
+  heat win), wet false-positive dark legs, screen-y reflection
+  pumping/horizon mirror, governor phone logs, alpha/capture A/B.
+- Phone verdict Muhammad's when built: panel two-finger drag then
+  effect stays, visible defaults + panel alpha%, low-fps running
+  flicker, top-centre HUD reflection, flicker walking/running,
+  FPS/heat, bubble/panel, install/open.
+
+## v18 overnight round 45 (2026-12-16, local only, NO push/build/APK yet)
+Two independent read-only audits (shader/governor; capture/first-frame),
+priority fixes local. versionCode stays 18.
+- P0 capture-failure stop starved forever: renotify failure every ~1s
+  incremented failToken and postponed 2.5s stop indefinitely, zombie
+  bubble alpha0 with home green. One stop chain per failure episode;
+  success/session reset clears it.
+- Probe never started after hidden first frame (compare/thermal/
+  strength/content hidden, static recovery): needFreshProbe forces
+  probe pre-drawn, first probe timer starts on latched redraw.
+  Queued stale probe reports generation-tagged and ignored.
+- Temporal far-ring swap used raw dt: alternating 33/50ms flipped
+  1px/11px candidate set every frame. dtSmooth hysteresis
+  enter >2.5 leave <1.9 via uFarRing, same taps.
+- Heat: low-fps settling bypass redrew full passes +50-100% at
+  15-20fps, governor blind. Bypass removed; static >50ms still settles.
+- Governor thermal cap destroyed govTier and exits clamped MQ,
+  recovery tens of seconds after cooling. Tier preserved (quality
+  capped separately), trial hold decays 4x in light scenes.
+- Long panel/bubble drag hit 60s leak expiry and ghost returned:
+  active moves refresh drag clock. Session leaks surfaceExtends/
+  panelExempt/screenOff reset. Successful rebind reconciles alpha
+  immediately instead of waiting stale tick.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34 COMPILE_OK
+  all sources (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore.
+  Models still NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Deferred: reflection prefilter FBO, MQ/LQ thin-sign wet, bright
+  dry puddle false positives, 60fps heat trial, home half-dead status,
+  alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: capture failure stop, hidden
+  first-frame recovery, 20-30fps flicker, settling heat, thermal
+  recovery, long drag, visible defaults + panel alpha%, wet,
+  FPS/heat, bubble/panel, install/open.
+
+### Overnight round 46 (2026-12-16, local only)
+Two independent read-only audits, priority fixes local. versionCode stays 18.
+- P0 round-45 fail-stop guard was dead (`failStopToken==failToken+1`
+  never true): repeated capture failures postponed stop forever,
+  zombie bubble alpha0. Guard now one chain per episode
+  (`failStopToken!=0`), token captured in lock, old-gen failures
+  cannot consume new session slot.
+- Governor thermal-MQ phantom heavy step 2->1 shed nothing, delayed
+  LQ 1.5s, backoff 4x, thermal exit trapped MQ: heavy under
+  thermalMq steps straight to LQ once.
+- Wet thin-sign comb: peak floors smear 0.95->0.72, streak
+  1.0->0.78, mirror 0.85->0.72 (pump ~10.7/255 walking; uniform
+  reflection avg-dominated unchanged).
+- Single-app geometry orientation-aware: portrait width>=98%,
+  landscape height>=98% (offset 90-98% split/floating passed centred
+  probe, permanent double edges); manual override remains escape.
+- Bubble tap-roll 32-58px displaced ghost crescent: suppression on
+  any displaced drag, not only past tap slop.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore. Models still NOT bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, remembered-LQ restart window,
+  temporal tier-flip pop, skin/leaf wet masks, panel two-finger
+  drag rebase, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: capture-failure stop, thermal
+  heavy shed/recovery, thin neon wet pump walking, split/floating
+  gate, bubble tap-roll ghost, visible defaults + panel alpha%,
+  flicker, FPS/heat, bubble/panel, install/open.
+
+### Overnight round 47 (2026-12-16, local only)
+Two independent read-only audits, priority fixes local. versionCode 18.
+- P0 probeGen session leak: fresh EnhanceView probeGen0 vs service
+  >=1 rejected every probe after same-process restart (black/offset
+  sheet full-alpha forever). View synced at creation.
+- P0 fail-stop orphan token: concurrent bind cleared vdFailed,
+  schedule created token, chain exited without clearing, next
+  failure never stopped. Schedule requires vdFailed; exit clears.
+- Geo override anchored (following <=1% steps drifted 97->50%,
+  gate bypassed forever). Panel-drag ghost suppression always
+  called (pre-first/hidden deferral was lost).
+- Forced recovery probe bypasses hidden 750ms gate (static return
+  alpha0 ~10s). Near-off shader gate s01<=0.04 (84 fetches/px for
+  ~0.8/255). Governor draw dead band 10-11ms cap<=19 closed.
+- Audit quantified defaults visible/strong at alpha0.75 (grade
+  +13..30, wet +17..59/255); invisibility = alpha/gating.
+  Wet comb pump 5.9-6.3/255 thin neon remains; prefilter FBO is
+  root fix, deferred. Temporal tier-flip pop 1.4-1.9/255 deferred.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK; validate_shaders Mesa OK 9 variants (glslang absent,
+  CI authoritative); XML well-formed; keystore .b64 == keystore.
+  Models NOT bundled, exact DLSS5 impossible, panel/home honest.
+- Phone verdict Muhammad's when built: restart probe/black sheet,
+  capture-failure stop, panel drag ghost, static recovery,
+  governor recovery, visible defaults + panel alpha%, wet comb,
+  flicker walking/running, FPS/heat, bubble/panel, install/open.
+
+### Overnight round 48 (2026-12-16, local only)
+Two independent read-only audits, priority fixes local. versionCode 18.
+- Governor zero-hysteresis dwell flip hard-reset trapped tier when
+  draw EMA hovered ~11ms (light needs 6-24s continuous); flip now
+  preserves half the dwell fraction scaled to the new target.
+  Thermal branch clears gov/trial backoff (post-cooling HQ recovery
+  was 24-48s). Temporal far-ring leave 1.9->2.05 (brief dip made
+  steady 30fps history-dependent, retention ~0.36->0.15) + reset
+  on gap/recreate.
+- Near-off gates aligned on uStrength quantity (SEVERE strength
+  5-8% ran full wet pass1 ~84 fetches/px but shed temporal/CAS);
+  delta fades smoothstep(0.04,0.08,s01), gate pop 2-10/255 at max
+  sliders gone, defaults unchanged.
+- Bind success after capture failure now needFreshProbe before
+  alpha restore (black/offset/frozen sheet; GL failures defeated
+  fail-stop). Coalesced needFreshProbe invalidates probe rendered
+  before second transition (gen++/discard/force/deadline extend).
+  Geometry gate rechecked every stale tick (lost shrink callback,
+  same-aspect split permanent double edges). Forced probe no
+  longer waits 800ms after surface creation. Panel drag counted
+  flag: 60s stationary-hold expiry ghost + cross-decrement fixed.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK all sources (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore. Models NOT bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO (wet comb/tier pump), geo
+  override position-change, surface-recreate static alpha0.10
+  15-45s, recovery-clock postponement, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, governor tier stability/recovery after heat, 30fps
+  flicker walking/running, near-off strength, capture-failure
+  recovery, split gate, panel long-hold drag, FPS/heat,
+  bubble/panel, install/open.
+
+## Round 49 (overnight, local only, no push/build/APK)
+- Capture: bind-rescue without a drawn frame capped at 2 (repeated
+  GL/latch failures cycled renotify->bind->watchdog reset forever,
+  zombie bubble alpha0); failRescues reset only on drawn frame.
+  probeFreshNeeded no longer forces alpha 0 pre-first-frame (probe
+  cannot run yet; reopened HyperOS surface-deferral shape).
+  probeFails reset only after successful readback (render success
+  reset made probeFailed unreachable for read-format failure).
+  panelDragCounted reset in session reset + cleanup (leaked flag
+  left next session's first panel drag uncounted, ghost returned).
+  Stale force-rebind skipped for proven-visible single-app (static
+  pause menu rebound every ~20s forever).
+- Governor/heat: trial zone cap>15/pickup>6 (120->60 halving was
+  invisible), trial dwell 180 when pickup>0.45cap (60->30 waited
+  10s+5s). Thermal-MQ heavy sets thermalHeavyLq cap flag instead
+  of destroying govTier (~14s recovery trap after cooling).
+- Wet/flicker: puddle flatness wet coeffs 0.45/0.28->0.25/0.15,
+  ramp starts up (phase pumping 32-46% reflection dip on
+  cobble/tile walking). blurW 4 taps gated uSpark>0.05 with blur
+  fallback + dbW spark fade (44% of dry pass-1 fetches in LQ).
+  Temporal clamp mu+-1.25sig (period-2 grain taxed to 0.875x raw).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note); validate_shaders
+  Mesa compile+link OK all 9 variants (glslang absent, CI
+  authoritative); XML well-formed; keystore .b64 == keystore.
+  Models NOT bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, SFU floor (GT/denoise exp),
+  temporal default/gate frontier (needs phone ghost check),
+  portrait geometry gate 0.82 (needs phone A/B), singleAppProven
+  lock/unlock latch, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, capture-failure stop, first-frame entry, governor
+  120->60/60->30 shed + thermal recovery, wet puddle pumping
+  walking, flicker walking/running, FPS/heat, bubble/panel,
+  install/open.
+
+## Round 50 (overnight, local only, no push/build/APK)
+- Governor/visible: thermalHeavyLq had no exit while MODERATE
+  persisted (one heavy street = LQ rest of session, streak/CAS gone);
+  10s light retest dwell clears it, re-set backoff x2 cap4. govTier0
+  under MQ cap can now step 0->1 (cooldown pinned 180 bypassed only
+  there). Thermal-heavy LQ denoise floor 0.25 like governor LQ.
+  Trial-revert backoff cap 8->32 (native 60/30 phase-locked pickup
+  trialled MQ 5s every ~17-35s forever; revert = native proven).
+- Shader detail: blurW hung on HQ-only uSpark (round49) so MQ lost
+  wide structure, lambda8 softer than source, tier+gate pop; now
+  driven by bwF=max(uSpark,(uSharpF-0.5)*2) smoothed, MQ detail =
+  HQ, LQ still sheds, +4 fetches/px MQ. imp ratio x2 (periodic
+  texture ratio ~0.20 sat on 0.30 floor = flat 70% tax on texture
+  sharpening; impulse stays floored, edges unchanged; shimmer A/B
+  on phone). Puddle mask skipped y>0.66 where pud is exactly 0
+  (bit-identical, ~4% pass1 ALU).
+- Capture: heartbeat exempt while recreated surface inside its
+  15s rebind/45s recovery window (killed session ~12s). failRescues
+  reset session+cleanup, drawn reset synchronized (leaked budget
+  stopped restarted session). Post-first-frame latch failures now
+  count to surfaceFail (alpha0 zombie forever). Hidden probe no
+  longer consumes fresh-probe/clears black state on stale pre-hide
+  frame (quick return alpha unprobed). Repeated visible callback
+  no longer renews frozen preview / bypasses stale check. Black +
+  misalign static recovery grants preview (alpha flash one tick
+  then re-hide). Drawn surface recreate applies alpha cap at once.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files); keystore
+  .b64 == keystore. Models NOT bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, wet gradation compression
+  tuning (dim facade +20/255 puddle wash, mirror fade earlier),
+  frame-callback HandlerThread, temporal MQ/LQ diagonal rings,
+  discardProbe generation tag, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, MQ detail/texture shimmer walking, thermal MODERATE
+  recovery, trial dips, surface recreate, restart after failure,
+  quick hide/show, wet look, flicker, FPS/heat, bubble/panel,
+  install/open.
+
+## Round 51 (2026-12-16 overnight, local only, no push/build/APK)
+- Wet/governor: MQ (incl. thermal MODERATE cap) kept uSpark=0, so
+  streak/sparkle/mirror-bands vanished and wet signature collapsed
+  while uniform reflection barely moved; MQ spark target now 0.4
+  (reduced set, governor can still shed to LQ). Mirror peak floor
+  0.72->0.80: MQ thin-sign mirror was +18% brighter than HQ while
+  wide signs dimmed, tier flips pumped opposite by sign size.
+  Audit re-quantified defaults visible at alpha 0.75 (grade
+  +6..+21/255, wet +41..50/255); invisibility is gating/alpha.
+- Capture/first-frame: ghost suppression requires >=400ms before a
+  drawn frame can end it (in-flight pre-move frame drawn >100ms
+  later restored alpha over captured panel/bubble ghost, static
+  scene kept it). Surface destruction now notifies service
+  (currentSurfaceDrawn was sticky: full alpha over undefined
+  buffer, no rebind/recovery path, heartbeat stop). Hidden
+  single-app no longer probes (results discarded, pure heat).
+  Detached-panel rebuild no longer silently cancels compare
+  (build-failure path still clears). failRescues reset only on
+  f=0 or a frame drawn after the rescue (stale FPS report
+  replenished budget, zombie cycle). Thermal factor change pokes
+  even without zero crossing (MODERATE/SEVERE stale on static
+  frame). Strength <=4% hides like off (lagged exact-copy sheet;
+  shader bypass already at 0.04), status wording updated.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed; keystore .b64 ==
+  keystore; versionCode stays 18. Models NOT bundled, exact
+  DLSS5 impossible.
+- Deferred: reflection prefilter FBO, mirror anti-motion temporal
+  conflict, temporal knight-move candidates, cross-sigma clamp
+  anisotropy, governor GPU-cost blindness/below-LQ shed, warm
+  puddle + skin/leaf/glass mask gating, bloom halo, alpha/capture
+  A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, MQ wet signature + tier-flip mirror, panel-close ghost
+  static scene, surface destroy/recreate, compare + detached
+  panel, thermal static, flicker walking/running, FPS/heat,
+  bubble/panel, install/open.
+
+## Round 52 (2026-12-16 overnight, local only, no push/build/APK)
+- Wet/heat P0 (round-51 regression): MQ spark 0.4 re-enabled the HQ
+  6-tap smear branch (uSpark>0.05 fade gate), so MQ wet was 114 vs
+  HQ 131 fetches/px and thermal MODERATE shed only ~13% in the wet
+  area. Smear branch threshold now uSpark>0.45: MQ uses its 4-tap
+  branch (-10 fetches/px wet, uniform response unchanged, thin-sign
+  fade pop ~1.7-2.4/255). Streak/sparkle gain min(1,uSpark*1.6):
+  MQ signature 64% of HQ instead of 40% at identical fetch cost,
+  HQ unchanged.
+- Governor: trial verdict partial-keep. MQ shed below the 5% keep
+  threshold reverted + doubled backoff, so LQ was never trialled
+  even when overlay caused the loss. Cap+entry both improving >2%
+  now keeps the tier with short hold (600, light-decays), backoff
+  untouched, so the next trial steps down and gets a clear verdict.
+  Full keep/revert unchanged.
+- Thermal settling: sThermal was the only smoothed control excluded
+  from settling, so a static scene stepped strength on 750ms probe
+  pokes and MQ/LQ tap-shed entry lagged ~6s after threshold
+  crossing. Shedding direction (tThermal<sThermal-0.03) now settles
+  at the existing 30Hz throttle; cooling release stays
+  background-only (no hot static redraw). Snap tail exact.
+- Capture/first-frame: NaN obscuring-opacity cap permanently stuck
+  alpha/status/alphaComp (diff checks always false for NaN, panel
+  could claim working at alpha 0%). Both cap reads finite-guarded
+  (start keeps fail-closed 0.35, mid-session retains previous),
+  setOverlayAlpha rejects non-finite, alphaCompTarget fin-guarded.
+  Panel show/hide layout failures were silent/unbounded (dead
+  bubble tap forever): counted, 3rd show failure rebuilds panel
+  like detached path + toast, hide failure toasts. Rotation
+  geometry layout failures counted with honest toast at 10/60.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files); keystore
+  .b64 == keystore; versionCode stays 18. Models NOT bundled,
+  exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, temporal sigma in pass-1
+  alpha (phone A/B), wall-clock deadlines -> elapsedRealtime,
+  bubble long-press overdue recheck, font/density config rebuild,
+  drag layout coalescing, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, MQ wet signature/heat + MODERATE stabilising, governor
+  trial MQ->LQ, thermal shed on static scene, panel rebuild,
+  flicker walking/running, FPS/heat, bubble/panel, install/open.
+
+## Round 53 (2026-12-16 overnight, local only, no push/build/APK)
+- Capture P0 (round-52 regression): panel rebuild path nulled
+  panelScroll then fell through to panelScroll.getVisibility() --
+  NPE crash on the third failed bubble tap, the exact dead-bubble
+  case round 52 meant to fix. Now returns after scheduling rebuild.
+  Panel rebuilt mid-drag (density/second tap/rebuild) leaked
+  panelDragCounted/uiDragCount: alpha 0 until 60s expiry; cleared
+  in rebuild path + staleCheck reconcile when panelScroll==null.
+- Black + dead probe zombie: blackCapture with probeFailed had no
+  recovery (probe dead, watchdog/heartbeat exempt, recovery button
+  hidden) -- alpha 0 forever. «أنا داخل اللعبة» button now shows
+  for blackCapture&&probeFailed and manually clears black state.
+- Recreated surface on static scene sat at alpha cap 0.10 (0.35
+  after 8s) until the 15s rebind -- a nothing-changed window after
+  rotation/screen-off return. Early bounded rebind at >3s,
+  throttled 10s, 15/45s caps unchanged.
+- Governor: round-52 trial partial-keep never trialled LQ when MQ
+  read light (step-up raced the trial, ~28.5s MQ<->HQ pop cycle
+  forever, backoff untouched). govPartialTrial now allows the
+  MQ->LQ trial even while light and blocks light step-up until
+  that verdict; partial-keep also requires pickup not worsened
+  (>base+3ms). Cleared on trial start/heavy/thermal/gap/recreate.
+- Thermal: stale thermalHeavyLq survived snap/surface-recreate
+  after cooling while hidden, so next MODERATE dropped straight
+  to LQ with no heavy evidence; cleared on snap when !thermalMq
+  and on surface create. thermalRetestDwell accumulated
+  non-consecutive light across heavy/SEVERE/dead-zone; now decays
+  in the else branch and resets on heavy re-evidence.
+- Heat/flicker: settling delayed poke fixed 60ms fired between
+  15fps frames (and twice at 12fps) -- +100-200% overlay passes
+  during transitions exactly when hot/low-fps. Delay now
+  max(60ms, dtSmooth*33ms); unchanged-frame check keeps static
+  settling, controls advance on real frames at low fps anyway.
+- Audit re-quantified defaults visible at alpha 0.75 (wet mid
+  ~51/255 pre-temporal, foreground mirror ~33/255; MQ uniform wet
+  near tier-invariant); fetch recount HQ131/MQ108/LQ52 per px
+  wet-mid (round-52 MQ count missed round-50 blurW +4).
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files); keystore
+  .b64 == keystore; versionCode stays 18. Models NOT bundled,
+  exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, ghost capture-timestamp
+  gating, thermal entry dwell wall-time credit (static MQ entry
+  ~4.3s), latch-fail staleCheck rebind, thermal/display listener
+  polling fallback, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, panel rebuild tap, black recovery button, rotation
+  static return, governor trial MQ->LQ, thermal retest, low-fps
+  settling heat, flicker walking/running, FPS/heat, bubble/panel,
+  install/open.
+
+## Round 54 (overnight local, no push/build/APK, versionCode 18)
+- Governor partial-trial MQ lock: scene lightening (pickup<=6ms /
+  cap outside 15-50ms / entry<=0.9cap) left neither trial nor
+  light step-up runnable, MQ stuck indefinitely. Partial age now
+  expires after 600 dtCap units sustained out-of-zone.
+- Low-FPS heat: <=~17fps temporal capped LQ but pass-1 stayed HQ
+  wet (131->115 fetches/px). Pass-1 quality now capped MQ there
+  (spark fade smooths), panel qualityTier honest.
+- Panel drag leaks: detached-panel and density-change rebuilds
+  nulled panel without clearing panelDragCounted/uiDragCount
+  (alpha 0 up to 60s); clearPanelDragCount() on all rebuilds.
+  Detached visible panel reconcile loop (throw+toast ~3s forever)
+  now skips detached panel, params alpha0/not-touchable.
+- Surface-destroy flapping refreshed surfaceReadyMs every loss,
+  defeating 45s recovery bound, recreated alpha cap 0.10/0.35
+  forever; clock refresh only if destroyed surface had drawn.
+- Dead probe: forced probe was consumed when retry not due
+  (renderProbe now boolean, force retained); recovery button
+  shows on probeFailed alone and toggles hiding the sheet
+  (black capture + dead probe had no manual escape).
+- Lost resize callback: fullscreen probe bounds (area>0.92,
+  touching all edges, 2 consecutive) now clear sticky
+  misaligned/geometryMisaligned instead of alpha 0 forever.
+- Audit re-quantified defaults visible at alpha 0.75 (grade
+  +6..23/255, wet +26..50/255); invisibility is alpha/gating/
+  capture, not constants. Panel alpha% decisive phone check;
+  capture 100 vs 85% A/B deferred to phone.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files); keystore
+  .b64 == keystore; versionCode stays 18. Models NOT bundled,
+  exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, governor GPU-blind trial
+  retune + phone logs, cooling wall-time credit, wet mask
+  false positives, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults + panel
+  alpha%, partial-trial recovery, low-fps wet/heat, panel
+  rebuild/detach, surface flap, dead-probe button, fullscreen
+  recovery, flicker walking/running, FPS/heat, install/open.
+
+## Round 55 (overnight local, no push/build/APK, versionCode 18)
+- Wet HUD destination: reflection/sparkle painted +35/255 onto
+  inset bottom HUD icons (destination hud was only an 18.7px edge
+  band). New hudWet bottom-corner/centre factor on reflAdd +
+  sparkle only, grade untouched; corner puddle loss phone A/B.
+- Near-black contour: shadow-lift gate slope ~3.7x crawled in
+  dark wet streets, <0.008 crushed to black. Gate widened
+  smoothstep(0,0.035) coeff 0.045 + floor col>=0.9c pre-GT.
+- Governor thermal: retest clear left govTier=0 (16s LQ trap in
+  light scene) -> govTier>=1 on clear. Thermal exit jumped
+  MQ->HQ +21% fetches while LIGHT-warm (heat cycle) -> exit caps
+  govTier 1, HQ returns via light dwell + probe.
+- Near-off heat cliffs: temporal 8% paid 42 fetches/px HQ for
+  retention 0.08 -> LQ temporal picks below 18% slider.
+  Strength 5-8% (~0.1-4/255 at full 131 fetches/px + lagged
+  sheet) now hides like off (strengthOff <=8%).
+- Panel-open black trip: panel inside whole-screen capture made
+  dark>=98.5% unreachable, black sheet + status "working" while
+  diagnosing. Trip threshold area-adjusted by panel+bubble
+  fraction when panel open and single-app unproven.
+- forceProbe + dead probe bypassed hidden idle: full 3 passes/
+  frame at alpha 0 forever. Hidden gate now checks probe can
+  run; dead probe clears forceProbe.
+- Detached panel geometry reconcile threw + toast every tick
+  after rotation; attached guard mirrors alpha reconcile.
+- Prog-dead surface rescued by rebind then zombified to
+  watchdog; bind rescue re-arms prog attempts so re-fail
+  exhausts rescue budget into fail-stop.
+- fullBoundsCount not actually 2-consecutive and leaked across
+  sessions; panelFailCount/geoFailCount leaked; all reset.
+  Drag-counter expiry ran after setOverlayAlpha (alpha restored
+  a tick late on static scene); moved before want computation.
+  Manual dead-probe hide labelled "game blocks capture"; new
+  manualHidden flag + honest panel/home wording.
+- Audit note: wet slider rebuild already seeds current view.wet
+  (not preset), finding not applied. Low-FPS wet recount
+  corrected: 100 fetches/px (MQ pass1 69 + LQ temporal 26 +
+  CAS 5), round 54 "131->115" understated the fix.
+- Audit re-quantified defaults visible at alpha 0.75 (dry
+  +6.7..29.6/255, wet +42.8..54.7/255, MQ/LQ wet near HQ);
+  invisibility is alpha/gating/capture, not constants.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files);
+  keystore .b64 == keystore; versionCode stays 18. Models NOT
+  bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, bloom core-lift (needs
+  Muhammad's eyes before weakening), HUD destination width
+  phone A/B, governor phone logs, alpha/capture A/B phone.
+- Phone verdict Muhammad's when built: visible defaults +
+  panel alpha%, bottom HUD icons in rain, dark street contour,
+  thermal recovery, panel-open black game, dead-probe manual
+  hide wording, flicker walking/running, FPS/heat, install/open.
+
+## Round 56 (overnight local, no push/build/APK, versionCode 18)
+- Low-FPS pass-1 cap had no hysteresis: alternating 50/66.7ms
+  intervals flipped HQ/MQ + sSpark every frame, wet streak/
+  sparkle gain pumped ~21% frame-to-frame and heat saving was
+  defeated (HQ smear branch stayed). Stateful cap enter
+  dtSmooth>=3.35 exit <=3.0 (exact-3.5 asymptote also fixed).
+- HQ-only smear 21/35px taps appeared at weight 0.4 on MQ->HQ
+  and cut at 0.45 on exit (~4/255 thin-sign pop); weight now
+  smoothstep(0.4,1,uSpark) with matching divisor. Streak 144px
+  tap same fade + branch follows uSpark>0.45, divisor
+  interpolated 2.919..3.087; uniform response unchanged.
+- Temporal early exit (uTemporal<0.08) omitted HUD-static/wet
+  retention cuts: retention jumped up to ~6.5x crossing the
+  threshold (HUD ghost step ~8.5/255). Cheap cuts applied in
+  early path, no extra taps.
+- Panel-open black threshold: uiFrac cap 0.8 dropped trip to
+  ~35% near-black, but unproven includes fullscreen single-app
+  where panel is NOT captured -- dark rainy street tripped
+  blackCapture alpha0 while diagnosing. Cap 0.3 (threshold
+  >=69% near-black); whole-screen black+panel trips on close.
+- Dead probe + black/misaligned burned full passes 1.33Hz at
+  alpha0 forever: probeWhileHidden now requires !probeFailed.
+- Frozen capture: one failed stale rebind = alpha0 zombie
+  forever; rebind retries bounded every 60s, reset on frames.
+- Verified: real javac JDK17 -encoding UTF-8 vs android-34
+  COMPILE_OK (only pre-existing deprecation note);
+  validate_shaders Mesa compile+link OK all 9 variants (glslang
+  absent, CI authoritative); XML well-formed (10 files);
+  keystore .b64 == keystore; versionCode stays 18. Models NOT
+  bundled, exact DLSS5 impossible.
+- Deferred: reflection prefilter FBO, misalignment 3-6% dead
+  zone, hidden-producer resurrection, geometry/panel-hide
+  retry bounds, listener polling fallback, alpha/capture A/B.
+- Phone verdict Muhammad's when built: visible defaults +
+  panel alpha%, ~17fps wet pump, tier-flip thin neon, panel
+  open in dark street single-app, frozen-capture recovery,
+  flicker walking/running, FPS/heat, install/open.

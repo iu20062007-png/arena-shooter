@@ -47,8 +47,8 @@ android {
         targetSdk 34
         // versionCode must rise every release: equal code reinstalls but is
         // indistinguishable, lower code is refused as a downgrade
-        versionCode 17
-        versionName '17.0'
+        versionCode 18
+        versionName '18.0'
     }
 
     signingConfigs {

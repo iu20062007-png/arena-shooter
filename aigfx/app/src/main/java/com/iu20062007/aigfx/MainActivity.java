@@ -381,7 +381,7 @@ public class MainActivity extends Activity {
         boolean running = CaptureService.isRunning();
         String txt = (overlay ? "● جاهز — إذن الظهور فوق الألعاب مفعّل" : "○ يحتاج إذن الظهور فوق الألعاب")
                 + "\nالوضع الحالي: " + PRESETS[p][0]
-                + (running ? "\n● التحسين شغال هسه" : "");
+                + (running ? (CaptureService.statusReason()!=null ? "\n◐ " + CaptureService.statusReason() : CaptureService.hasDrawnFrame() ? (CaptureService.frameAgeSec()>10 ? "\n◐ التحسين بدأ، آخر صورة قبل " + CaptureService.frameAgeSec() + "ث (يمكن اللعبة مخفية أو واقفة)" : "\n● التحسين شغال هسه") : "\n◐ بدأ، بانتظار أول صورة من اللعبة") : "");
         // While running, start no longer "starts": it switches preset and
         // backgrounds the app to the game. Say so on the button, or the
         // jump out of the app reads as being kicked out.
@@ -393,7 +393,7 @@ public class MainActivity extends Activity {
         // a polite live region, so every setText re-announces to TalkBack
         // and forces a relayout once a second while home is visible.
         if (!txt.equals(statusView.getText().toString())) statusView.setText(txt);
-        int col = overlay ? GREEN : AMBER;
+        int col = !overlay ? AMBER : (running && (CaptureService.statusReason()!=null || !CaptureService.hasDrawnFrame() || CaptureService.frameAgeSec()>10) ? AMBER : GREEN); /*round24 green while hidden/black/thermal lied*/
         if (statusView.getCurrentTextColor() != col) statusView.setTextColor(col);
     }
 
@@ -491,13 +491,15 @@ public class MainActivity extends Activity {
         if (starting) { waitToast(); return; } // double-tap would stack two consent dialogs
         syncPreset(); // panel preset change <1s ago must not be reverted by stale home preset
         try {
+            if (CaptureService.isRunningOrStarting() && CaptureService.isPanelBuilding()) {
+                waitToast(); paintStatus(); return; // backgrounding mid panel-build: HyperOS rejects panel, bubble-only session
+            }
             if (CaptureService.isRunningOrStarting()) { // no second consent: just switch preset
                 int p = Math.max(0, Math.min(PRESETS.length - 1, preset));
                 if (p == CaptureService.currentPreset()) { // same preset: applyPreset would reset wet slider + clear compare
                     CaptureService.closePanelIfOpen(); paintStatus(); moveTaskToBack(true);
                 } else if (CaptureService.applyPreset(p)) {
-                    Toast.makeText(this, "التحسين شغال — تبدّل الوضع إلى " + PRESETS[p][0],
-                            Toast.LENGTH_LONG).show();
+                    /*round43 preset toast landed ~3.5s over game; panel/home status carries it*/
                     CaptureService.closePanelIfOpen(); paintStatus(); moveTaskToBack(true);
                 } else {
                     // Starting/stopping gap: applyPreset had no live view to
@@ -630,7 +632,7 @@ public class MainActivity extends Activity {
             CaptureService.startSeen = false; CaptureService.pendingStart = true; CaptureService.pendingStartMs = System.currentTimeMillis(); CaptureService.cancelPending = false; // waiter tells delivery from give-up; stop can cancel pre-delivery
             starting = true; // recreated activity: restore the start-wait guard or preset taps in the wait are dropped
             startForegroundService(i); // minSdk 26
-            Toast.makeText(this, "جاري تشغيل التحسين ✦ افتح اللعبة", Toast.LENGTH_LONG).show();
+            /*round43 start toast landed in game after waiter backgrounds; bubble is the signal*/
             // Stay foreground until the bubble actually exists: backgrounding
             // first can suppress overlay windows on HyperOS (separate
             // background pop-up permission) and hides fail-start errors.
@@ -662,7 +664,7 @@ public class MainActivity extends Activity {
                 if (tries[0]>=300 || (tries[0]>=30 && CaptureService.startSeen && !CaptureService.isPanelBuilding()) || (CaptureService.startSeen
                         && !CaptureService.isRunningOrStarting() && !CaptureService.isPanelBuilding())) { // delivered+gave-up/external stop: exit now, not after 0.6s dead start button
                     waitRun=null; starting=false; presetApplyPending=false; if(tries[0]>=300){if(CaptureService.pendingStart)CaptureService.cancelPending=true;
-                        try{Toast.makeText(MainActivity.this,"ما بدأ التحسين، دوس تشغيل مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}} // 30s never-delivered timeout was silent
+                        if(!CaptureService.isRunning())try{Toast.makeText(MainActivity.this,"ما بدأ التحسين، دوس تشغيل مرة ثانية",Toast.LENGTH_LONG).show();}catch(Throwable ignored){}} /*round24 panel-building >30s toasted failure while running*/ // 30s never-delivered timeout was silent
                     CaptureService.pendingStart=false; paintStatus(); return; }
                 getWindow().getDecorView().postDelayed(waitRun,100); };
             getWindow().getDecorView().postDelayed(waitRun,100);
