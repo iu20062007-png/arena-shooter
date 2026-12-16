@@ -47,14 +47,14 @@ jobs:
             || { echo "::error::APK signer is not the fixed ci keystore"; exit 1; }
           BADGING=$("$BT/aapt2" dump badging "$APK")
           echo "$BADGING" | head -3
-          echo "$BADGING" | grep -q "package: name='com.iu20062007.aigfx' versionCode='18'" \
-            || { echo "::error::package/versionCode mismatch (expected com.iu20062007.aigfx / 18)"; exit 1; }
+          echo "$BADGING" | grep -q "package: name='com.iu20062007.aigfx' versionCode='19'" \
+            || { echo "::error::package/versionCode mismatch (expected com.iu20062007.aigfx / 19)"; exit 1; }
           echo "$BADGING" | grep -q "targetSdkVersion:'34'" \
             || { echo "::error::targetSdk is not 34 (FGS/overlay behaviour changes)"; exit 1; }
           echo "$BADGING" | grep -q "sdkVersion:'26'" \
             || { echo "::error::minSdk is not 26"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='18.0'" \
-            || { echo "::error::versionName is not 18.0"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='19.0'" \
+            || { echo "::error::versionName is not 19.0"; exit 1; }
           for P in SYSTEM_ALERT_WINDOW FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PROJECTION POST_NOTIFICATIONS; do
             echo "$BADGING" | grep -q "uses-permission: name='android.permission.$P'" \
               || { echo "::error::missing permission $P"; exit 1; }
