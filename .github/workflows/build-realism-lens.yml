@@ -1,0 +1,53 @@
+name: Build realism-lens APK
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-realism-lens.yml"
+      - "realism-lens/realism-lens_1_oe55.zip.b64"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode zip unchanged and verify md5
+        run: |
+          base64 -d realism-lens/realism-lens_1_oe55.zip.b64 > realism-lens.zip
+          echo "b460b54eea54f4f2f12e1af5ca204c24  realism-lens.zip" | md5sum -c -
+          unzip -q realism-lens.zip
+          ls realism-lens
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install Android SDK packages
+        continue-on-error: true
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build APK exactly as-is
+        working-directory: realism-lens
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
+      - name: Verify APK
+        run: |
+          cp realism-lens/app/build/outputs/apk/debug/app-debug.apk realism-lens.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose --print-certs realism-lens.apk | head -12
+          "$BT/aapt2" dump badging realism-lens.apk | grep -E "^(package|sdkVersion|targetSdkVersion|application-label:)" | head -12
+          ls -la realism-lens.apk
+          sha256sum realism-lens.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view realism-lens-v1 >/dev/null 2>&1 || gh release create realism-lens-v1 --title "Realism Lens v1" --notes "Built on GitHub Actions from realism-lens_1_oe55.zip exactly as-is. Android 14+ (minSdk 34)."
+          gh release upload realism-lens-v1 realism-lens.apk --clobber
