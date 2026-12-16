@@ -63,3 +63,20 @@ no code copied; v19 implements these in our own code.
   panel (alpha 0) for instant before/after.
 - Keep: theme, presets, sliders/prefs, fixed signing key, honest wording
   (AI models not bundled, not real DLSS).
+
+## v19 verdict + v20 (2026-12-16)
+v19 still froze everything; screenshot showed wet mirror copying the
+logo/UI and bubble at 56fps (our draw counter — our loop ran while the
+game/touch was stuck, so not GPU saturation; our load was ~54% of RL's).
+Proven from code: black-meter rescue was dead (metered graded scene;
+shadow lift floors black at ~0.026 luma vs 0.006 threshold), GLSurfaceView
++ frame callbacks on main thread + full-res composite, wet on by default
+mirroring UI, panel ~700dp tall vs ~443dp landscape height with its
+window always added GONE.
+v20 (our own structure): plain SurfaceView + private EGL/GL thread,
+frame callbacks on GL thread, drop-if-behind + ~60/s pacing, composite
+into capture-sized overlay buffer (SF upscales, ~6.4 fetches/output px
+vs RL ~20.7), raw-capture meter every 90 frames, reflection off by
+default and strictly masked when enabled, compact two-column panel
+(~330dp, close/stop pinned top, window added only while open), stall
+watchdog hides overlay instead of freezing the game.

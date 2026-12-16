@@ -332,7 +332,7 @@ public class MainActivity extends Activity {
         root.addView(how, lp(-1, -2, 22));
 
         StringBuilder nb = new StringBuilder(
-                "ملاحظة صادقة: هذا تحسين صورة فوري ذكي فوق اللعبة، مو DLSS حقيقي من داخلها.\nلقطة الشاشة أو تسجيل الشاشة ما يبين التحسين (حماية ضد حلقة الالتقاط) — تشوفه بعينك بس.");
+                "ملاحظة صادقة: هذا تحسين ألوان وإضاءة وحدة فوق اللعبة، مو DLSS حقيقي من داخلها، ولا يزيد الدقة الحقيقية.\nاختار «تطبيق واحد» ثم اللعبة حتى ما يلتقط التحسين نفسه.");
         try { // honest AI status on the home screen too, probed from assets
             HashSet<String> assets = new HashSet<>();
             try { String[] mf = getAssets().list("models");

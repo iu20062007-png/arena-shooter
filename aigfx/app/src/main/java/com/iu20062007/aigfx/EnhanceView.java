@@ -3,71 +3,90 @@ package com.iu20062007.aigfx;
 import android.content.Context;
 import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
-import android.opengl.GLSurfaceView;
 import android.os.Handler;
-import android.os.Looper;
+import android.os.HandlerThread;
 import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.HashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import javax.microedition.khronos.egl.EGL10;
-import javax.microedition.khronos.egl.EGLConfig;
-import javax.microedition.khronos.egl.EGLDisplay;
-import javax.microedition.khronos.opengles.GL10;
 
 /**
- * v19 lean pipeline (see REALISM-LENS-LESSONS.md).
+ * v20 picture pipeline, our own structure.
  *
- * v18 ran three full-resolution passes with a ~131-fetch enhance shader at
- * 2712x1220 and froze the phone. This version does the minimum that still
- * looks clearly better:
- *   pass 1 (FS)  : captured frame -> grade copy at CAPTURE resolution
- *                  (default 50% of the display), 1 fetch/px.
- *   pass 2 (FSC) : bright-pass blur at capture/4 for bloom, 5 fetches/px
- *                  on a tiny target.
- *   pass 3 (FSK) : composite at output resolution, ~12 fetches/px
- *                  (sharpen rings + bloom + cheap wet mirror).
- * Total ~12.3 fetches per output pixel, roughly 10x less GPU work than v18.
- * No temporal history, no governor, no settling redraws. Frame-available
- * notifications are coalesced and drawing is paced to at most ~60/s; the
- * newest captured frame is always latched so capture never stalls. A tiny
- * 32x18 brightness meter every 20 frames lets the service detect black /
- * self-capture and fail open.
+ * Muhammad's v19 verdict: everything freezes, and the wet mirror copied
+ * the Silver Palace logo/UI upside-down. v19 drew through GLSurfaceView
+ * with frame notifications on the MAIN thread and composited at full
+ * display resolution; Realism Lens (which runs clean on the same phone)
+ * uses a plain SurfaceView with its own GL thread. v20 follows that
+ * proven shape in our own code:
+ *   - plain SurfaceView + one private GL HandlerThread; frame-available
+ *     callbacks land on the GL thread, never the main thread;
+ *   - drop-if-behind coalescing, pacing to ~60 draws/s on the GL thread;
+ *   - grade copy at capture resolution, bloom from a capture/4 target,
+ *     composite into a capture-sized overlay buffer (holder fixed size)
+ *     so SurfaceFlinger upscales instead of us shading 2712x1220;
+ *   - wet reflection OFF by default and, when enabled, only a faint
+ *     blurred glow on dark ground in the lowest band — never a readable
+ *     mirrored copy of text/logos/UI;
+ *   - brightness meter every 90 frames (rare readback), stall safety is
+ *     the service hiding the overlay, stop always works from the bubble.
  */
-public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
+public class EnhanceView extends SurfaceView implements SurfaceHolder.Callback {
 
-    // preset params {sharp, sat, con, bloom, refl, wet}; index 5 = Silver Palace.
+    // preset params {sharp, sat, con, bloom, refl, wet}; index 5 = Silver
+    // Palace. Wet is 0 in every preset: reflection is opt-in via slider.
     static final float[][] PRESET = {
         {1.7f, 1.30f, 1.16f, 0.45f, 0f, 0f}, {1.35f, 1.24f, 1.16f, 0.95f, 0.5f, 0f},
         {1.45f, 1.60f, 1.12f, 0.55f, 0f, 0f}, {2.2f, 1.16f, 1.20f, 0.3f, 0f, 0f},
-        {1.85f, 1.38f, 1.20f, 0.75f, 0.65f, 0f}, {1.35f, 1.42f, 1.26f, 1.15f, 1.25f, 1f}};
+        {1.85f, 1.38f, 1.20f, 0.75f, 0.65f, 0f}, {1.35f, 1.42f, 1.26f, 1.15f, 0.65f, 0f}};
 
     volatile int preset = 5;
-    volatile float strength = 1f, refl = 1f, wet = 1f, structure = 1f, tone = 1f;
-    volatile float captureScale = 0.5f;
-    volatile boolean renderHidden;          // overlay invisible: latch + meter only
+    volatile float strength = 1f, refl = 0.6f, wet = 0f, structure = 1f, tone = 1f;
+    volatile float captureScale = 0.75f;
+    volatile boolean renderHidden;
     volatile boolean firstDrawn;
-    volatile long lastFrameMs;              // last captured frame drawn (wall ms)
-    volatile int capBufW, capBufH;          // capture buffer size (service-owned)
-    volatile float thermalFactor = 1f;      // 1 = cool, lower = shed bloom/wet
+    volatile long lastFrameMs;
+    volatile int capBufW, capBufH;
+    volatile float thermalFactor = 1f;
 
     volatile Consumer<Surface> ready;
     volatile Runnable surfaceFail, surfaceGone;
-    volatile Consumer<Integer> fpsL;        // 0 = first frame, else fps
-    volatile Consumer<Float> brightnessL;   // mean luma 0..1, every 20 frames
+    volatile Consumer<Integer> fpsL;
+    volatile Consumer<Float> brightnessL;
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final HandlerThread glThread = new HandlerThread("aigfx-gl");
+    private final Handler gh;
     private final AtomicBoolean drawQueued = new AtomicBoolean();
-    private volatile SurfaceTexture st;
+    private volatile boolean dead;
     private volatile Surface cachedSurface;
+    private int fixedW, fixedH;
+
+    // GL-thread-only state below.
+    private EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
+    private EGLContext ectx = EGL14.EGL_NO_CONTEXT;
+    private EGLConfig ecfg;
+    private EGLSurface pbuf = EGL14.EGL_NO_SURFACE;
+    private EGLSurface win = EGL14.EGL_NO_SURFACE;
+    private Surface pendingOut;
+    private int pendingOutW, pendingOutH;
+    private SurfaceTexture st;
     private int tex, prog, progComp, progCopy;
     private int sceneFbo, sceneTex, bloomFbo, bloomTex, meterFbo, meterTex;
-    private int outW, outH, sceneW, sceneH;
+    private int outW = 2, outH = 2, sceneW, sceneH;
     private final float[] mtx = new float[16];
     private final HashMap<String, Integer> uni = new HashMap<>();
     private final HashMap<String, Integer> att = new HashMap<>();
@@ -148,14 +167,15 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         "c+=(clamp(c-near,vec3(-0.22),vec3(0.22))*1.15+clamp(c-far,vec3(-0.30),vec3(0.30))*0.6)*uSharp*hi;" +
         "c=max(c,0.0);" +
         "float wetAmt=uWet*uRefl;" +
-        "if(wetAmt>0.01&&vScr.y<0.42){" +
-        "float dist=0.42-vScr.y;" +
-        "float ripple=sin(vScr.y*90.0+vScr.x*14.0+uTime*1.7)*0.0022*smoothstep(0.0,0.25,dist);" +
-        "vec2 ruv=vec2(uv.x+ripple,uv.y+(0.42+dist*0.85-vScr.y)*(uv.y>0.5?-1.0:1.0));" +
+        "if(wetAmt>0.01&&vScr.y<0.30){" +
+        "float dist=0.30-vScr.y;" +
+        "float ripple=sin(vScr.y*70.0+vScr.x*11.0+uTime*1.4)*0.004*smoothstep(0.0,0.2,dist);" +
+        "vec2 ruv=vec2(uv.x+ripple,uv.y+(0.30+dist*0.8-vScr.y)*(uv.y>0.5?-1.0:1.0));" +
         "vec3 mir=texture2D(uTex,clamp(ruv,0.001,0.999)).rgb;" +
         "vec3 glow=texture2D(uBloomTex,clamp(ruv,0.001,0.999)).rgb;" +
-        "float dark=1.0-smoothstep(0.28,0.72,lum(c));" +
-        "c+=(mir*smoothstep(0.55,0.98,lum(mir))*0.35+glow*2.4)*dark*smoothstep(0.0,0.03,dist)*exp(-dist*3.2)*wetAmt;}" +
+        "float dark=1.0-smoothstep(0.16,0.38,lum(c));" +
+        "float brightOnly=smoothstep(0.72,1.0,lum(mir));" +
+        "c+=(glow*1.5+mir*brightOnly*0.07)*dark*smoothstep(0.0,0.02,dist)*exp(-dist*6.0)*wetAmt;}" +
         "c+=texture2D(uBloomTex,uv).rgb*uBloom;" +
         "c=c/(1.0+max(c-0.88,0.0)*0.9);" +
         "vec2 q=(vScr-0.5)*vec2(uAspect,1.0);" +
@@ -169,82 +189,168 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         this.preset = Math.max(0, Math.min(PRESET.length - 1, preset));
         wet = PRESET[this.preset][5];
         getHolder().setFormat(PixelFormat.TRANSLUCENT);
-        setEGLContextClientVersion(2);
-        setEGLConfigChooser(new EGLConfigChooser() {
-            public EGLConfig chooseConfig(EGL10 egl, EGLDisplay d) {
-                int[] alpha = {8, 1, 0};
-                for (int a : alpha) {
-                    int[] at = {EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
-                        EGL10.EGL_ALPHA_SIZE, a, EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_NONE};
-                    EGLConfig[] cf = new EGLConfig[1];
-                    int[] n = new int[1];
-                    if (egl.eglChooseConfig(d, at, cf, 1, n) && n[0] > 0) return cf[0];
-                }
-                return null;
-            }
-        });
-        setPreserveEGLContextOnPause(true);
-        setRenderer(this);
-        setRenderMode(RENDERMODE_WHEN_DIRTY);
+        getHolder().addCallback(this);
+        glThread.start();
+        gh = new Handler(glThread.getLooper());
+        gh.post(this::initGl);
     }
 
-    // ---- service-facing API ----
+    // ---- service-facing API (any thread) ----
     void setSurfaceReady(Consumer<Surface> r) {
         ready = r;
         Surface s = cachedSurface;
         if (r != null && s != null) try { r.accept(s); } catch (Throwable ignored) { }
     }
-    void renotifySurface() {
-        Surface s = cachedSurface;
-        Consumer<Surface> r = ready;
-        if (s != null && s.isValid() && r != null) try { r.accept(s); } catch (Throwable ignored) { }
-        poke();
+    /** Overlay buffer = capture size; SurfaceFlinger upscales to the window. */
+    void setOutputFixedSize(int w, int h) {
+        if (w <= 0 || h <= 0 || (w == fixedW && h == fixedH)) return;
+        fixedW = w; fixedH = h;
+        try { getHolder().setFixedSize(w, h); } catch (Throwable ignored) { }
     }
     void setCaptureBufferSize(int bw, int bh) {
         if (bw <= 0 || bh <= 0) return;
         capBufW = bw; capBufH = bh;
-        try {
-            queueEvent(() -> {
-                SurfaceTexture s = st;
-                if (s != null) try { s.setDefaultBufferSize(bw, bh); } catch (Throwable ignored) { }
-                sceneW = 0; // force target realloc at new capture size
-            });
-        } catch (Throwable ignored) { }
+        gh.post(() -> {
+            if (st != null) try { st.setDefaultBufferSize(bw, bh); } catch (Throwable ignored) { }
+            sceneW = 0; // force target realloc at new capture size
+        });
         poke();
     }
-    void poke() { try { requestRender(); } catch (Throwable ignored) { } }
-
-    @Override protected void onDetachedFromWindow() {
-        super.onDetachedFromWindow();
-        SurfaceTexture oldSt = st; st = null;
-        Surface oldSurface = cachedSurface; cachedSurface = null;
-        firstDrawn = false;
-        if (oldSt != null) { try { oldSt.setOnFrameAvailableListener(null); oldSt.release(); } catch (Throwable ignored) { } }
-        if (oldSurface != null) { try { oldSurface.release(); } catch (Throwable ignored) { } }
+    void poke() {
+        if (dead) return;
+        if (drawQueued.compareAndSet(false, true)) gh.post(this::draw);
+    }
+    void release() {
+        dead = true;
+        gh.post(() -> {
+            try {
+                if (st != null) { st.setOnFrameAvailableListener(null); st.release(); st = null; }
+                if (cachedSurface != null) { cachedSurface.release(); cachedSurface = null; }
+                releaseWindow();
+                freeTargets();
+                if (dpy != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    if (pbuf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, pbuf);
+                    if (ectx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ectx);
+                    EGL14.eglTerminate(dpy);
+                    dpy = EGL14.EGL_NO_DISPLAY;
+                }
+            } catch (Throwable ignored) { }
+            glThread.quitSafely();
+        });
     }
 
-    @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {
-        super.surfaceDestroyed(h);
+    // ---- SurfaceHolder.Callback (main thread) ----
+    @Override public void surfaceCreated(SurfaceHolder holder) { }
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        final Surface s = holder.getSurface();
+        gh.post(() -> {
+            if (dead) return;
+            if (dpy == EGL14.EGL_NO_DISPLAY) { pendingOut = s; pendingOutW = w; pendingOutH = h; return; }
+            try { attachOutput(s, w, h); } catch (Throwable t) { notifyFail(); }
+        });
+    }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        // Bounded wait: never let a stuck GL thread freeze the main thread.
+        final CountDownLatch latch = new CountDownLatch(1);
+        gh.post(() -> { pendingOut = null; releaseWindow(); latch.countDown(); });
+        try { latch.await(600, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         Runnable r = surfaceGone;
         if (r != null) try { r.run(); } catch (Throwable ignored) { }
     }
 
-    public void onFrameAvailable(SurfaceTexture s) {
-        if (s != st) return;
-        // Coalesce: never queue a backlog behind a saturated GL thread.
-        if (!drawQueued.compareAndSet(false, true)) return;
-        long now = System.nanoTime();
-        long waitMs = lastDrawNs == 0 ? 0 : 16 - (now - lastDrawNs) / 1_000_000L;
-        if (waitMs <= 0) {
-            poke();
-        } else {
-            // Pace to ~60 draws/s; the latch in onDrawFrame takes the
-            // newest frame, so skipped notifications lose nothing.
-            main.postDelayed(this::poke, waitMs);
+    // ---- GL thread ----
+    private void notifyFail() {
+        if (failNotified) return;
+        failNotified = true;
+        Runnable sf = surfaceFail;
+        if (sf != null) try { sf.run(); } catch (Throwable ignored) { }
+    }
+
+    private void initGl() {
+        try {
+            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] ver = new int[2];
+            if (dpy == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(dpy, ver, 0, ver, 1))
+                throw new RuntimeException("EGL init");
+            int[] attrs = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT | EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_NONE};
+            EGLConfig[] cfgs = new EGLConfig[1];
+            int[] n = new int[1];
+            if (!EGL14.eglChooseConfig(dpy, attrs, 0, cfgs, 0, 1, n, 0) || n[0] < 1)
+                throw new RuntimeException("EGL config");
+            ecfg = cfgs[0];
+            ectx = EGL14.eglCreateContext(dpy, ecfg, EGL14.EGL_NO_CONTEXT,
+                new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            if (ectx == null || ectx == EGL14.EGL_NO_CONTEXT) throw new RuntimeException("EGL context");
+            pbuf = EGL14.eglCreatePbufferSurface(dpy, ecfg,
+                new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+            if (!EGL14.eglMakeCurrent(dpy, pbuf, pbuf, ectx)) throw new RuntimeException("eglMakeCurrent");
+
+            prog = makeProg(VS, FS);
+            progComp = makeProg(VS2, FSC);
+            progCopy = makeProg(VS2, FSK);
+            if (prog == 0 || progComp == 0 || progCopy == 0) throw new RuntimeException("shader");
+            int[] t = new int[1];
+            GLES20.glGenTextures(1, t, 0);
+            tex = t[0];
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            SurfaceTexture nst = new SurfaceTexture(tex);
+            int bw = capBufW > 0 ? capBufW : 1356;
+            int bh = capBufH > 0 ? capBufH : 610;
+            nst.setDefaultBufferSize(bw, bh);
+            // Frame callbacks on the GL thread, never the main thread.
+            nst.setOnFrameAvailableListener(s -> {
+                if (dead || s != st) return;
+                if (!drawQueued.compareAndSet(false, true)) return; // drop if behind
+                long now = System.nanoTime();
+                long waitMs = lastDrawNs == 0 ? 0 : 16 - (now - lastDrawNs) / 1_000_000L;
+                if (waitMs <= 0) gh.post(this::draw);
+                else gh.postDelayed(this::draw, waitMs); // pace ~60/s, latch newest
+            }, gh);
+            st = nst;
+            cachedSurface = new Surface(nst);
+            if (pendingOut != null) {
+                Surface s = pendingOut; int w = pendingOutW, h = pendingOutH;
+                pendingOut = null;
+                attachOutput(s, w, h);
+            }
+            Consumer<Surface> r = ready;
+            if (r != null) try { r.accept(cachedSurface); } catch (Throwable ignored) { }
+        } catch (Throwable e) {
+            android.util.Log.e("aigfx", "initGl: " + e);
+            notifyFail();
         }
     }
 
-    // ---- GL thread ----
+    private void attachOutput(Surface s, int w, int h) {
+        releaseWindow();
+        win = EGL14.eglCreateWindowSurface(dpy, ecfg, s, new int[]{EGL14.EGL_NONE}, 0);
+        if (win == null || win == EGL14.EGL_NO_SURFACE) {
+            win = EGL14.EGL_NO_SURFACE;
+            throw new RuntimeException("eglCreateWindowSurface");
+        }
+        if (!EGL14.eglMakeCurrent(dpy, win, win, ectx)) throw new RuntimeException("eglMakeCurrent(window)");
+        EGL14.eglSwapInterval(dpy, 1);
+        outW = Math.max(2, w);
+        outH = Math.max(2, h);
+    }
+    private void releaseWindow() {
+        if (dpy == EGL14.EGL_NO_DISPLAY || win == EGL14.EGL_NO_SURFACE) return;
+        EGL14.eglMakeCurrent(dpy, pbuf, pbuf, ectx);
+        EGL14.eglDestroySurface(dpy, win);
+        win = EGL14.EGL_NO_SURFACE;
+    }
+
     private int shader(int type, String src) {
         int s = GLES20.glCreateShader(type);
         if (s == 0) return 0;
@@ -350,86 +456,22 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
     }
     private void drawQuad() { GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4); }
 
-    public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
-        uni.clear(); att.clear();
-        if (prog != 0) GLES20.glDeleteProgram(prog);
-        if (progComp != 0) GLES20.glDeleteProgram(progComp);
-        if (progCopy != 0) GLES20.glDeleteProgram(progCopy);
-        prog = progComp = progCopy = 0;
-        freeTargets();
-        if (tex != 0) { GLES20.glDeleteTextures(1, new int[]{tex}, 0); tex = 0; }
-        prog = makeProg(VS, FS);
-        progComp = makeProg(VS2, FSC);
-        progCopy = makeProg(VS2, FSK);
-        int[] t = new int[1];
-        GLES20.glGenTextures(1, t, 0);
-        tex = t[0];
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex);
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        SurfaceTexture oldSt = st;
-        Surface oldSurface = cachedSurface;
-        st = null; cachedSurface = null;
-        if (oldSt != null) { try { oldSt.setOnFrameAvailableListener(null); oldSt.release(); } catch (Throwable ignored) { } }
-        if (oldSurface != null) { try { oldSurface.release(); } catch (Throwable ignored) { } }
-        try {
-            SurfaceTexture nst = new SurfaceTexture(tex);
-            if (capBufW > 0 && capBufH > 0) nst.setDefaultBufferSize(capBufW, capBufH);
-            nst.setOnFrameAvailableListener(this, main);
-            st = nst;
-            cachedSurface = new Surface(nst);
-        } catch (Throwable e) {
-            android.util.Log.e("aigfx", "SurfaceTexture: " + e);
-        }
-        notifiedFirst = false;
-        failNotified = false;
-        Consumer<Surface> r = ready;
-        Surface s = cachedSurface;
-        if (r != null && s != null) try { r.accept(s); } catch (Throwable ignored) { }
-    }
-
-    public void onSurfaceChanged(GL10 gl, int width, int height) {
-        outW = width; outH = height;
-        GLES20.glViewport(0, 0, width, height);
-    }
-
-    private void clearTransparent() {
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        GLES20.glViewport(0, 0, Math.max(1, outW), Math.max(1, outH));
-        GLES20.glClearColor(0f, 0f, 0f, 0f);
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-    }
-
     private void readMeter() {
-        // Reuse the bloom program into the tiny meter target: its bright
-        // pass would bias luma, so instead sample scene with composite
-        // program at zero amounts via a dedicated cheap path: bind meter,
-        // draw scene with progComp texel 0 (bright() of average-ish taps).
-        // Simpler and honest: read the bloom target's centre region is not
-        // representative; do a direct 32x18 draw of scene using FSC with
-        // uTexel=0 gives bright(center) only. So use glReadPixels on the
-        // meter after drawing scene through progCopy with amt=0 (exact
-        // copy, but 12 fetches on 576 px is nothing).
+        // RAW capture luma (amt=0 exact copy of the OES frame). Metering
+        // the graded scene was v19's dead rescue: shadow lift puts pure
+        // black at ~0.026, above the service's 0.006 black threshold.
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, meterFbo);
         GLES20.glViewport(0, 0, 32, 18);
-        GLES20.glUseProgram(progCopy);
-        bindQuad(progCopy);
+        GLES20.glUseProgram(prog);
+        bindQuad(prog);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sceneTex);
-        GLES20.glUniform1i(U(progCopy,"uTex"), 0);
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bloomTex);
-        GLES20.glUniform1i(U(progCopy,"uBloomTex"), 1);
-        GLES20.glUniform2f(U(progCopy,"uTexel"), 0f, 0f);
-        GLES20.glUniform1f(U(progCopy,"uSharp"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uBloom"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uWet"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uRefl"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uAmt"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uTime"), 0f);
-        GLES20.glUniform1f(U(progCopy,"uAspect"), 1.78f);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex);
+        GLES20.glUniform1i(U(prog,"uTex"), 0);
+        GLES20.glUniformMatrix4fv(U(prog,"uMtx"), 1, false, mtx, 0);
+        GLES20.glUniform1f(U(prog,"uSat"), 1f);
+        GLES20.glUniform1f(U(prog,"uCon"), 1f);
+        GLES20.glUniform1f(U(prog,"uWarm"), 0f);
+        GLES20.glUniform1f(U(prog,"uAmt"), 0f);
         drawQuad();
         meterBuf.clear();
         GLES20.glReadPixels(0, 0, 32, 18, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, meterBuf);
@@ -442,29 +484,22 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         if (l != null) try { l.accept((float) (sum / (32 * 18))); } catch (Throwable ignored) { }
     }
 
-    public void onDrawFrame(GL10 gl) {
+    private void draw() {
         drawQueued.set(false);
+        if (dead) return;
         SurfaceTexture s = st;
-        if (s == null || prog == 0 || progComp == 0 || progCopy == 0) {
-            clearTransparent();
-            if (!failNotified) {
-                failNotified = true;
-                Runnable sf = surfaceFail;
-                if (sf != null) try { sf.run(); } catch (Throwable ignored) { }
-            }
-            return;
-        }
+        if (s == null || prog == 0 || progComp == 0 || progCopy == 0) { notifyFail(); return; }
         try {
             s.updateTexImage(); // always latch newest frame, even when hidden
             s.getTransformMatrix(mtx);
         } catch (Throwable e) {
-            clearTransparent();
             return;
         }
+        lastFrameMs = System.currentTimeMillis();
         int capW = capBufW > 0 ? capBufW : Math.max(2, Math.round(outW * captureScale));
         int capH = capBufH > 0 ? capBufH : Math.max(2, Math.round(outH * captureScale));
         if (sceneW != capW || sceneH != capH) {
-            if (!allocate(capW, capH)) { clearTransparent(); return; }
+            if (!allocate(capW, capH)) { notifyFail(); return; }
         }
         lastDrawNs = System.nanoTime();
         frames++;
@@ -491,9 +526,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glUniform1f(U(prog,"uAmt"), amt);
         drawQuad();
 
-        if (renderHidden) {
-            if (frames % 20 == 0) readMeter();
-            clearTransparent();
+        if (renderHidden || win == EGL14.EGL_NO_SURFACE) {
+            if (frames % 90 == 0) readMeter();
             return;
         }
 
@@ -509,7 +543,8 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glUniform2f(U(progComp,"uTexel"), 1f / sceneW, 1f / sceneH);
         drawQuad();
 
-        // Pass 3: composite at output resolution.
+        // Pass 3: composite into the capture-sized overlay buffer;
+        // SurfaceFlinger upscales it to the window.
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glViewport(0, 0, outW, outH);
         GLES20.glUseProgram(progCopy);
@@ -522,15 +557,15 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
         GLES20.glUniform1i(U(progCopy,"uBloomTex"), 1);
         GLES20.glUniform2f(U(progCopy,"uTexel"), 1f / sceneW, 1f / sceneH);
         GLES20.glUniform1f(U(progCopy,"uSharp"), p[0] * 0.55f * structure);
-        GLES20.glUniform1f(U(progCopy,"uBloom"), p[3] * 1.6f * refl * therm);
+        GLES20.glUniform1f(U(progCopy,"uBloom"), p[3] * 1.15f * therm);
         GLES20.glUniform1f(U(progCopy,"uWet"), wet * therm);
         GLES20.glUniform1f(U(progCopy,"uRefl"), p[4] * refl);
         GLES20.glUniform1f(U(progCopy,"uAmt"), amt);
         GLES20.glUniform1f(U(progCopy,"uTime"), (System.currentTimeMillis() % 100000L) / 1000f);
         GLES20.glUniform1f(U(progCopy,"uAspect"), outH > 0 ? outW / (float) outH : 1.78f);
         drawQuad();
+        EGL14.eglSwapBuffers(dpy, win);
 
-        lastFrameMs = System.currentTimeMillis();
         if (!notifiedFirst) {
             notifiedFirst = true;
             firstDrawn = true;
@@ -546,6 +581,6 @@ public class EnhanceView extends GLSurfaceView implements GLSurfaceView.Renderer
             fpsCount = 0;
             fpsWindowStartNs = now;
         }
-        if (frames % 20 == 0) readMeter();
+        if (frames % 90 == 0) readMeter();
     }
 }

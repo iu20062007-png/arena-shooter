@@ -32,20 +32,21 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * v19 lean capture service (see REALISM-LENS-LESSONS.md).
+ * v20 capture service (see REALISM-LENS-LESSONS.md).
  *
- * v18's service was ~2000 lines of alpha-escalation / probe / governor /
- * recovery state machines; on Muhammad's phone the overlay froze everything
- * and showed nothing. This version keeps only what earns its place:
- * capture one app (user choice) -> EnhanceView lean pipeline -> overlay at
- * fixed alpha 0.79 (Android 12+ touch cap) once the first frame is drawn,
- * bubble + panel, black-capture watchdog, thermal shed, honest status.
+ * Muhammad's v19 verdict: everything still froze, the wet mirror copied
+ * the game logo/UI, and the panel was taller than the landscape screen
+ * so its close button was off-screen. v20 keeps the lean pipeline but:
+ * plain SurfaceView + own GL thread (EnhanceView), composite into a
+ * capture-sized overlay buffer, reflection off by default, panel window
+ * added only while open and compact enough to fit landscape height with
+ * close/stop pinned at the top, stall watchdog hides the overlay rather
+ * than letting it freeze the game, bubble long-press always stops.
  */
 public class CaptureService extends Service {
 
@@ -73,6 +74,7 @@ public class CaptureService extends Service {
     static String statusReason() {
         CaptureService s = instance;
         if (s == null || !running) return null;
+        if (s.stallHidden) return "الإطارات علّقت — التحسين مخفي مؤقتاً حتى لا تتجمد اللعبة";
         if (s.hiddenByDark) return "الصورة سوداء — اختر «مشاركة تطبيق واحد» ثم اللعبة";
         if (s.hiddenByContent) return "اللعبة مو بالواجهة — التحسين مخفي";
         if (s.compareOff) return "وضع المقارنة: التحسين مطفي مؤقتاً";
@@ -102,9 +104,9 @@ public class CaptureService extends Service {
     private EnhanceView view;
     private WindowManager.LayoutParams viewParams, bubbleParams, panelParams;
     private TextView bubble, statusLine;
-    private ScrollView panelScroll;
+    private LinearLayout panelRoot;
     private boolean overlayAdded, bubbleAdded, panelAdded, stopped;
-    private boolean shown, hiddenByContent, hiddenByDark, compareOff;
+    private boolean shown, hiddenByContent, hiddenByDark, compareOff, stallHidden, bubbleShown = true;
     private int contentW, contentH, capW, capH, dpi, bubbleFps = -1;
     private long darkSince;
     private final long[] darkEvents = new long[3];
@@ -205,45 +207,49 @@ public class CaptureService extends Service {
         view.fpsL = f -> main.post(() -> {
             if (f == 0) { shown = true; refreshOverlay(); }
             else { bubbleFps = f; paintBubble(); }
-            paintStatus();
+            if (panelAdded) paintStatus();
         });
         view.brightnessL = luma -> main.post(() -> checkBrightness(luma));
         view.surfaceFail = () -> main.post(() -> fail("تعذّر رسم التحسين على هذا الجهاز."));
         view.surfaceGone = () -> main.post(() -> { shown = false; refreshOverlay(); });
         view.setSurfaceReady(s -> main.post(() -> startCapture(s)));
+        view.setCaptureBufferSize(capW, capH);
+        view.setOutputFixedSize(capW, capH);
 
         addOverlay();
         if (overlayAdded && !stopped) {
             addBubble();
-            buildPanel();
+            // Panel window is built/added only when opened (v19 kept a
+            // GONE panel window always added; v20 adds nothing extra).
         }
         watchThermal();
+        main.postDelayed(stallWatch, 1000);
     }
 
     private void loadControls(SharedPreferences sp, int preset) {
-        // v19 performance migration, once: v18 defaults (85% capture, HQ
-        // everything) froze the phone. Force a light capture size and
-        // visible strength; Muhammad can raise them again in the panel.
-        if (!sp.getBoolean("perfV19", false)) {
-            sp.edit().putBoolean("perfV19", true)
-                .putInt("دقة التحسين (أقل=أخف/أبرد)", 50)
+        // v20 migration, once: v19 froze everything and its wet mirror
+        // copied the logo/UI. Light defaults like Realism Lens: capture
+        // 75%, reflection slider 60%, wet off (preset), strength visible.
+        if (!sp.getBoolean("perfV20", false)) {
+            sp.edit().putBoolean("perfV20", true)
+                .putInt("دقة التحسين (أقل=أخف/أبرد)", 75)
                 .putInt("قوة التحسين", Math.max(100, prefInt(sp, "قوة التحسين", 100)))
-                .putInt("قوة الانعكاسات", Math.max(100, prefInt(sp, "قوة الانعكاسات", 100)))
+                .putInt("قوة الانعكاسات", 60)
                 .apply();
         }
         view.preset = preset;
         view.strength = clamp(prefInt(sp, "قوة التحسين", 100), 0, 200) / 100f;
-        view.refl = clamp(prefInt(sp, "قوة الانعكاسات", 100), 0, 200) / 100f;
+        view.refl = clamp(prefInt(sp, "قوة الانعكاسات", 60), 0, 200) / 100f;
         view.structure = clamp(prefInt(sp, "Structure Intensity (تفاصيل)", 100), 0, 200) / 100f;
         view.tone = clamp(prefInt(sp, "Tone Intensity (إضاءة/ألوان)", 100), 0, 200) / 100f;
         view.wet = EnhanceView.PRESET[preset][5];
-        view.captureScale = clamp(prefInt(sp, "دقة التحسين (أقل=أخف/أبرد)", 50), 40, 100) / 100f;
+        view.captureScale = clamp(prefInt(sp, "دقة التحسين (أقل=أخف/أبرد)", 75), 40, 100) / 100f;
         computeCapSize();
     }
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 
     private void computeCapSize() {
-        float sc = view == null ? 0.5f : Math.max(0.4f, Math.min(1f, view.captureScale));
+        float sc = view == null ? 0.75f : Math.max(0.4f, Math.min(1f, view.captureScale));
         capW = even(Math.round(contentW * sc));
         capH = even(Math.round(contentH * sc));
     }
@@ -253,6 +259,7 @@ public class CaptureService extends Service {
         computeCapSize();
         if (capW == ow && capH == oh) return;
         view.setCaptureBufferSize(capW, capH);
+        view.setOutputFixedSize(capW, capH);
         if (vd != null) try { vd.resize(capW, capH, dpi); } catch (Throwable ignored) { }
     }
     private void onContentSize(int w, int h) {
@@ -296,7 +303,7 @@ public class CaptureService extends Service {
 
     private void refreshOverlay() {
         if (stopped || !overlayAdded || viewParams == null) return;
-        boolean hide = compareOff || !shown || hiddenByContent || hiddenByDark;
+        boolean hide = compareOff || !shown || hiddenByContent || hiddenByDark || stallHidden;
         if (view != null) view.renderHidden = hide && shown;
         float a = hide ? 0f : OVERLAY_ALPHA;
         if (viewParams.alpha != a) {
@@ -305,14 +312,17 @@ public class CaptureService extends Service {
         }
         if (bubble != null) {
             boolean showBubble = !hiddenByContent;
-            bubble.setVisibility(showBubble ? View.VISIBLE : View.GONE);
-            if (bubbleParams != null) {
-                if (showBubble) bubbleParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-                else bubbleParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-                try { wm.updateViewLayout(bubble, bubbleParams); } catch (Throwable ignored) { }
+            if (showBubble != bubbleShown) {
+                bubbleShown = showBubble;
+                bubble.setVisibility(showBubble ? View.VISIBLE : View.GONE);
+                if (bubbleParams != null) {
+                    if (showBubble) bubbleParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    else bubbleParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    try { wm.updateViewLayout(bubble, bubbleParams); } catch (Throwable ignored) { }
+                }
             }
         }
-        paintStatus();
+        if (panelAdded) paintStatus();
     }
 
     private void checkBrightness(float luma) {
@@ -346,6 +356,22 @@ public class CaptureService extends Service {
             refreshOverlay();
         }
     }
+
+    // Safety: if our frames stall while the game should be visible, hide
+    // the overlay instead of freezing the game; unhide when frames flow.
+    private final Runnable stallWatch = new Runnable() {
+        @Override public void run() {
+            if (stopped) return;
+            try {
+                if (view != null && shown && !hiddenByContent && !compareOff && view.lastFrameMs > 0) {
+                    long age = System.currentTimeMillis() - view.lastFrameMs;
+                    if (!stallHidden && age > 3000) { stallHidden = true; refreshOverlay(); }
+                    else if (stallHidden && age < 1000) { stallHidden = false; refreshOverlay(); }
+                }
+            } catch (Throwable ignored) { }
+            main.postDelayed(this, 1000);
+        }
+    };
 
     private void watchThermal() {
         if (Build.VERSION.SDK_INT < 29) return;
@@ -400,7 +426,8 @@ public class CaptureService extends Service {
     }
     private void paintBubble() {
         if (bubble == null) return;
-        bubble.setText(bubbleFps > 0 ? "AI\n" + bubbleFps : "AI");
+        String t = bubbleFps > 0 ? "AI\n" + bubbleFps : "AI";
+        if (!t.equals(bubble.getText().toString())) bubble.setText(t);
     }
 
     private class BubbleTouch implements View.OnTouchListener {
@@ -440,7 +467,7 @@ public class CaptureService extends Service {
                     if (dragged) {
                         prefs().edit().putInt("bubbleX", bubbleParams.x).putInt("bubbleY", bubbleParams.y).apply();
                     } else {
-                        showPanel(panelScroll == null || panelScroll.getVisibility() != View.VISIBLE);
+                        showPanel(!panelAdded);
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
@@ -466,7 +493,7 @@ public class CaptureService extends Service {
     private LinearLayout slider(String name, int init, int min, int max, IntCb cb) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        TextView lab = label(name + ": " + init + "%", 0xFFF4F6FF, 13, false);
+        TextView lab = label(name + ": " + init + "%", 0xFFF4F6FF, 11, false);
         SeekBar bar = new SeekBar(this);
         bar.setMax(max - min);
         bar.setProgress(clamp(init, min, max) - min);
@@ -476,9 +503,12 @@ public class CaptureService extends Service {
                 lab.setText(name + ": " + v + "%");
                 if (fromUser) {
                     cb.run(v);
-                    prefs().edit().putInt(name, v).apply();
+                    String key = name.startsWith("دقة التحسين") ? "دقة التحسين (أقل=أخف/أبرد)"
+                        : name.startsWith("تفاصيل") ? "Structure Intensity (تفاصيل)"
+                        : name.startsWith("إضاءة") ? "Tone Intensity (إضاءة/ألوان)" : name;
+                    prefs().edit().putInt(key, v).apply();
                     if (view != null) view.poke();
-                    paintStatus();
+                    if (panelAdded) paintStatus();
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
@@ -499,68 +529,95 @@ public class CaptureService extends Service {
         bg.setStroke(Math.max(1, (int) dp(1)), 0xFF8B5CF6);
         btn.setBackground(bg);
         btn.setOnClickListener(cb);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, (int) dp(42), 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, (int) dp(36), 1f);
         lp.setMargins((int) dp(3), (int) dp(3), (int) dp(3), (int) dp(3));
         btn.setLayoutParams(lp);
         return btn;
     }
 
+    // Compact panel: fits landscape height (1220px ≈ 443dp at density
+    // 2.75) with close/stop pinned in the header, no scrolling needed.
+    // Estimated height ≈ 300dp. Window added only while open.
     private void buildPanel() {
-        SharedPreferences sp = prefs();
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding((int) dp(14), (int) dp(10), (int) dp(14), (int) dp(12));
+        panel.setPadding((int) dp(12), (int) dp(8), (int) dp(12), (int) dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(16));
         bg.setColor(0xF00D1230);
         bg.setStroke(Math.max(1, (int) dp(1)), 0xFF2A3560);
         panel.setBackground(bg);
 
-        panel.addView(label("محسّن الجرافك AI", 0xFFF4F6FF, 16, true));
-        statusLine = label("", 0xFF9AA7CC, 12, false);
-        panel.addView(statusLine);
-
-        LinearLayout presets1 = new LinearLayout(this);
-        LinearLayout presets2 = new LinearLayout(this);
-        String[] names = {"حدة", "انعكاس", "طبيعة", "شخصيات", "إضاءة", "Silver"};
-        for (int i = 0; i < names.length; i++) {
-            final int idx = i;
-            Button c = chip(names[i], v -> applyPresetInternal(idx));
-            (i < 3 ? presets1 : presets2).addView(c);
-        }
-        panel.addView(presets1);
-        panel.addView(presets2);
-
-        panel.addView(slider("قوة التحسين", Math.round(view.strength * 100), 0, 200,
-            v -> view.strength = v / 100f));
-        panel.addView(slider("دقة التحسين (أقل=أخف/أبرد)", Math.round(view.captureScale * 100), 40, 100,
-            v -> { view.captureScale = v / 100f; applySize(); }));
-        panel.addView(slider("قوة الانعكاسات", Math.round(view.refl * 100), 0, 200,
-            v -> view.refl = v / 100f));
-        panel.addView(slider("أرض مبللة/مطر", Math.round(view.wet * 100), 0, 100,
-            v -> view.wet = v / 100f));
-        panel.addView(slider("Structure Intensity (تفاصيل)", Math.round(view.structure * 100), 0, 200,
-            v -> view.structure = v / 100f));
-        panel.addView(slider("Tone Intensity (إضاءة/ألوان)", Math.round(view.tone * 100), 0, 200,
-            v -> view.tone = v / 100f));
-
-        panel.addView(label("نماذج AI الثقيلة غير مضمّنة بعد — التحسين الحالي شيدر فقط، مو DLSS حقيقي.",
-            0xFF9AA7CC, 11, false));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.addView(chip(compareOff ? "إظهار التحسين" : "مقارنة (إخفاء)", v -> {
+        LinearLayout header = new LinearLayout(this);
+        TextView title = label("محسّن الجرافك AI", 0xFFF4F6FF, 15, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(title);
+        header.addView(chip("مقارنة", v -> {
             compareOff = !compareOff;
             refreshOverlay();
             buildPanelRefresh();
         }));
-        actions.addView(chip("إغلاق", v -> showPanel(false)));
-        actions.addView(chip("إيقاف كلياً", v -> stopSelf()));
-        panel.addView(actions);
+        header.addView(chip("إغلاق ✕", v -> showPanel(false)));
+        header.addView(chip("إيقاف", v -> stopSelf()));
+        panel.addView(header);
 
-        panelScroll = new ScrollView(this);
-        panelScroll.addView(panel);
-        panelScroll.setVisibility(View.GONE);
-        int pw = Math.min((int) dp(330), displayBounds().width() - (int) dp(24));
+        statusLine = label("", 0xFF9AA7CC, 11, false);
+        panel.addView(statusLine);
+
+        LinearLayout presets = new LinearLayout(this);
+        String[] names = {"حدة", "انعكاس", "طبيعة", "شخصيات", "إضاءة", "Silver"};
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            presets.addView(chip(names[i], v -> applyPresetInternal(idx)));
+        }
+        panel.addView(presets);
+
+        // Sliders in two columns, three rows.
+        LinearLayout[] rows = new LinearLayout[3];
+        for (int i = 0; i < 3; i++) { rows[i] = new LinearLayout(this); panel.addView(rows[i]); }
+        addSlider(rows[0], "قوة التحسين", Math.round(view.strength * 100), 0, 200,
+            v -> view.strength = v / 100f);
+        addSlider(rows[0], "دقة التحسين (أقل=أخف)", Math.round(view.captureScale * 100), 40, 100,
+            v -> { view.captureScale = v / 100f; applySize(); });
+        addSlider(rows[1], "قوة الانعكاسات", Math.round(view.refl * 100), 0, 200,
+            v -> view.refl = v / 100f);
+        addSlider(rows[1], "أرض مبللة/مطر", Math.round(view.wet * 100), 0, 100,
+            v -> view.wet = v / 100f);
+        addSlider(rows[2], "تفاصيل (Structure)", Math.round(view.structure * 100), 0, 200,
+            v -> view.structure = v / 100f);
+        addSlider(rows[2], "إضاءة/ألوان (Tone)", Math.round(view.tone * 100), 0, 200,
+            v -> view.tone = v / 100f);
+
+        panel.addView(label("تحسين شيدر فقط، مو DLSS حقيقي، ولا يزيد الدقة الحقيقية. الانعكاس مطفي افتراضياً.",
+            0xFF9AA7CC, 10, false));
+        panelRoot = panel;
+    }
+    private void addSlider(LinearLayout row, String name, int init, int min, int max, IntCb cb) {
+        LinearLayout cell = slider(name, init, min, max, cb);
+        cell.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(cell);
+    }
+    private void buildPanelRefresh() {
+        boolean wasVisible = panelAdded;
+        if (panelAdded && panelRoot != null) {
+            try { wm.removeView(panelRoot); } catch (Throwable ignored) { }
+            panelAdded = false;
+        }
+        panelRoot = null;
+        if (wasVisible) showPanel(true);
+    }
+    private void showPanel(boolean show) {
+        if (!show) {
+            if (panelAdded && panelRoot != null) {
+                try { wm.removeView(panelRoot); } catch (Throwable ignored) { }
+            }
+            panelAdded = false;
+            return;
+        }
+        if (panelAdded) return;
+        buildPanel();
+        Rect b = displayBounds();
+        int pw = Math.min((int) dp(560), b.width() - (int) dp(24));
         panelParams = new WindowManager.LayoutParams(pw, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -568,44 +625,24 @@ public class CaptureService extends Service {
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT);
         panelParams.gravity = Gravity.TOP | Gravity.START;
+        int x = bubbleParams != null ? bubbleParams.x : (int) dp(16);
+        int y = bubbleParams != null ? bubbleParams.y + bubbleParams.height + (int) dp(8) : (int) dp(80);
+        panelParams.x = clamp(x, 0, Math.max(0, b.width() - pw));
+        // Keep the whole panel on screen: clamp so its bottom fits.
+        panelParams.y = clamp(y, 0, Math.max(0, b.height() - (int) dp(320)));
         try {
-            wm.addView(panelScroll, panelParams);
+            wm.addView(panelRoot, panelParams);
             panelAdded = true;
-        } catch (Throwable ignored) {
-            panelScroll = null;
-        }
-        paintStatus();
-    }
-    private void buildPanelRefresh() {
-        // Rebuild so toggle labels/slider values match current state.
-        boolean wasVisible = panelScroll != null && panelScroll.getVisibility() == View.VISIBLE;
-        if (panelAdded && panelScroll != null) {
-            try { wm.removeView(panelScroll); } catch (Throwable ignored) { }
-            panelAdded = false;
-            panelScroll = null;
-        }
-        buildPanel();
-        if (wasVisible) showPanel(true);
-    }
-    private void showPanel(boolean show) {
-        if (panelScroll == null) return;
-        if (show) {
-            Rect b = displayBounds();
-            int pw = panelParams.width;
-            int x = bubbleParams != null ? bubbleParams.x : (int) dp(16);
-            int y = bubbleParams != null ? bubbleParams.y + bubbleParams.height + (int) dp(8) : (int) dp(120);
-            panelParams.x = clamp(x, 0, Math.max(0, b.width() - pw));
-            panelParams.y = clamp(y, 0, Math.max(0, b.height() - (int) dp(320)));
-            try { wm.updateViewLayout(panelScroll, panelParams); } catch (Throwable ignored) { }
-            panelScroll.setVisibility(View.VISIBLE);
             paintStatus();
-        } else {
-            panelScroll.setVisibility(View.GONE);
+        } catch (Throwable ignored) {
+            panelRoot = null;
+            panelAdded = false;
         }
     }
     private void paintStatus() {
         if (statusLine == null || view == null) return;
-        String state = hiddenByDark ? "الصورة سوداء — اختر تطبيق واحد"
+        String state = stallHidden ? "الإطارات علّقت — مخفي مؤقتاً"
+            : hiddenByDark ? "الصورة سوداء — اختر تطبيق واحد"
             : hiddenByContent ? "اللعبة مو بالواجهة"
             : compareOff ? "المقارنة: التحسين مخفي"
             : shown ? "شغال" : "بانتظار أول إطار";
@@ -653,10 +690,11 @@ public class CaptureService extends Service {
             }
         } catch (Throwable ignored) { }
         projection = null;
-        if (panelAdded && panelScroll != null) try { wm.removeView(panelScroll); } catch (Throwable ignored) { }
+        if (panelAdded && panelRoot != null) try { wm.removeView(panelRoot); } catch (Throwable ignored) { }
         if (bubbleAdded && bubble != null) try { wm.removeView(bubble); } catch (Throwable ignored) { }
         if (overlayAdded && view != null) try { wm.removeView(view); } catch (Throwable ignored) { }
         panelAdded = bubbleAdded = overlayAdded = false;
+        if (view != null) view.release();
         view = null;
         super.onDestroy();
     }
