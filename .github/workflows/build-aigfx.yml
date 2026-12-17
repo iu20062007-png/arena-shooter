@@ -1,8 +1,6 @@
 name: Build AI Graphics Enhancer APK
 on:
   workflow_dispatch:
-  push:
-    paths: [".github/workflows/build-aigfx.yml", "aigfx/**"]
 permissions:
   contents: write
 jobs:
@@ -17,12 +15,19 @@ jobs:
         with: {distribution: temurin, java-version: "17"}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: "8.9"}
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build release APK (new signing key, password from secret)
+        env:
+          AIGFX_KEYSTORE_PASSWORD: ${{ secrets.AIGFX_KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+      - name: Verify signer is the new key
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tr -d ': ' | tr 'A-F' 'a-f' | grep -q dcad6fdc40239c1068baae4aef9aad8f256a9b54826e7586276d195bacbd2d07
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: aigfx-v1
-          name: محسّن الجرافك AI v2
-          files: aigfx/app/build/outputs/apk/debug/app-debug.apk
+          name: محسّن الجرافك AI
+          files: aigfx/app/build/outputs/apk/release/app-release.apk
           fail_on_unmatched_files: true
