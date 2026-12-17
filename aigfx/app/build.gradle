@@ -1,40 +1,19 @@
 apply plugin: 'com.android.application'
 
-// Fixed signing key for EVERY build. Without this, each GitHub runner creates a
-// fresh debug key, so the new APK has a different signature than the installed
-// one and Android refuses it with "app not installed". The keystore ships as
-// base64 text (pushable) and is decoded here at configuration time.
+// Signing key is NOT in the repo. The old key was exposed publicly and has
+// been retired (2026-12-17). CI decodes the new keystore from the
+// AIGFX_KEYSTORE_B64 GitHub Actions secret into ci/aigfx.keystore and passes
+// the password via AIGFX_KEYSTORE_PASSWORD. Fail loudly if either is absent:
+// a random/unsigned key would produce an APK Android refuses as an update.
 def ksFile = file('../ci/aigfx.keystore')
 def ksB64 = file('../ci/aigfx.keystore.b64')
 if (ksB64.exists()) {
-    // The .b64 is the source of truth. Re-decode whenever the keystore is
-    // missing OR differs: the old exists-check kept a truncated/corrupt
-    // keystore left by an interrupted build, and signing then failed (or
-    // worse, a missing keystore silently fell back to a fresh debug key /
-    // unsigned release, which Android refuses to install over the app).
-    byte[] decoded = ksB64.text.replaceAll('\\s', '').decodeBase64()
-    // Sanity before overwriting the good keystore: a truncated/corrupt .b64
-    // must fail here, not replace ci/aigfx.keystore with garbage and fail
-    // obscurely at signing (or tempt a fallback to a random key). PKCS12
-    // starts with DER SEQUENCE 0x30, JKS with 0xFEEDFEED; the real keystore
-    // is 2646 bytes, so anything tiny is not it.
-    boolean magicOk = decoded.length >= 512 && (decoded[0] == 0x30
-            || (decoded[0] == (0xFE as byte) && decoded[1] == (0xED as byte)))
-    if (!magicOk) {
-        throw new org.gradle.api.GradleException('ci/aigfx.keystore.b64 did not decode to a keystore (bad magic/length); refusing to build an APK that will not install over the current app.')
-    }
-    if (!ksFile.exists() || !java.util.Arrays.equals(ksFile.bytes, decoded)) {
-        ksFile.parentFile.mkdirs()
-        def tmp = file('../ci/aigfx.keystore.tmp')
-        tmp.bytes = decoded
-        if (!tmp.renameTo(ksFile)) { ksFile.bytes = tmp.bytes; tmp.delete() }
-    }
+    ksFile.parentFile.mkdirs()
+    ksFile.bytes = ksB64.text.replaceAll('\\s', '').decodeBase64()
 }
-if (!ksFile.exists() || ksFile.length() == 0) {
-    // Fail loudly at configuration time instead of shipping an APK signed
-    // with a random debug key (debug) or unsigned (release): both read as
-    // "app not installed" on the phone. Restore ci/ from the repo.
-    throw new org.gradle.api.GradleException('ci/aigfx.keystore(.b64) missing; refusing to build with a random/unsigned key. Restore the ci/ folder.')
+def ksPassword = System.getenv('AIGFX_KEYSTORE_PASSWORD')
+if (!ksFile.exists() || ksFile.length() == 0 || !ksPassword) {
+    throw new org.gradle.api.GradleException('Signing keystore/password missing (CI secrets AIGFX_KEYSTORE_B64 / AIGFX_KEYSTORE_PASSWORD); refusing to build with a random or unsigned key.')
 }
 
 android {
@@ -55,9 +34,9 @@ android {
         fixed {
             if (ksFile.exists()) {
                 storeFile ksFile
-                storePassword 'aigfx2026'
+                storePassword ksPassword
                 keyAlias 'aigfx'
-                keyPassword 'aigfx2026'
+                keyPassword ksPassword
             }
         }
     }
